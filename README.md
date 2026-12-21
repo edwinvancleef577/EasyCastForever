@@ -2,7 +2,7 @@
 
 Bind spells to five mouse buttons for friendly and hostile units separately.
 
-**0.2.5-alpha · Interface 16001 · VanCleef**
+**0.2.6-alpha · Interface 16001 · VanCleef**
 Tested with simulated Lua events. In-game verification is pending.
 
 ## Installation
@@ -22,7 +22,8 @@ Open `/ec` outside combat and drag a spell from your spellbook onto a binding. R
 - Left and right in the world remain available for camera, movement and interaction. To test world casting, enable **World 3–5** and use middle click or Mouse 4/5. If you already had World 4/5 enabled, switch it off and on to include middle click. Assigned combinations are reserved globally even over empty space.
 - **Self-cast** (off by default): choose Shift, Ctrl or Alt. This opens that modifier's bindings. Drag a heal to Friendly → Middle, then hold only that modifier and click middle over the ground. Keep the modifier pressed through release. Self-cast directly targets you, even over enemies. It does not need your model to be mouse-targetable. Hostile bindings on that modifier stay saved; portraits and other modifier combinations retain normal behavior.
 - For ordinary world clicks, friendly casts require a party or raid member or their pet. For other friendly units use a portrait. Release over the same side (friendly/hostile) with the same modifiers; the unit at release is used. A missing unit or switching sides cancels the gesture.
-- `/ec debug` shows DOWN/UP, spell IDs, the world decision (self, help, harm or cancel) and player cast events in local chat for 30 seconds. Repeat to stop early. A click alone is not proof of a cast. The optional traces `self now` and `self <150ms` indicate current or recently sampled player mouseover; they never trigger a spell.
+- `/ec trace` records normal gameplay for up to 60 seconds. Spells remain active. `/ec debug` also prints live events. `/ec report` stops capture and opens the last log for copying (Ctrl+A, Ctrl+C). The last report survives `/reload` on the same character. No upload, names or GUIDs.
+- To test self-cast, assign the same friendly spell on the **chosen modifier** to Middle, Button 4 and Button 5. Try each over open ground and an enemy. Compare `want` with `active`, then the EC DOWN/UP decision with client spell IDs. A UI error or a click alone cannot identify a cast. `self now` and `self <150ms` are observations only. An unbound self-cast combination remains available to WoW.
 
 Drag the title bar to move a window. Use `/ec reset` to reset positions only. `/ec profile` lists profiles for this character. `/ec profile Tank` selects Tank, copying the current settings only if the name is new. Type `/reload` to apply. Use `/ec profile default` and reload to return to the original settings. The alternative command is `/ecf`.
 
@@ -39,7 +40,8 @@ Die Alpha wurde in Lua simuliert. Der Spieltest steht noch aus. Spiel beenden, e
 - Links und rechts bleiben in der Spielwelt für Kamera, Bewegung und Interaktion frei. Für Weltzauber „Welt 3–5“ aktivieren und mit Mitte, Maus 4 oder 5 testen. Wer schon „Welt 4/5“ aktiviert hatte, kann die Mitte durch Aus- und Einschalten einbeziehen. Belegte Kombinationen sind global reserviert, auch ohne Ziel.
 - **Selbstzauber** (standardmäßig aus): Wähle Shift, Strg oder Alt. Der Editor zeigt dann die passende Belegung. Lege eine Heilung unter Freundlich → Mitte ab. Halte beim Mittelklick auf freien Boden nur diese Zusatztaste bis nach dem Loslassen gedrückt. Die Heilung gilt dir, auch über Gegnern und wenn der Client deine Figur nicht als Mausziel meldet. Feindliche Belegungen bleiben gespeichert. Porträts und andere Tastenkombinationen funktionieren wie bisher.
 - Normale freundliche Weltzauber gelten nur für Gruppen- und Schlachtzugsmitglieder samt Begleitern. Für andere freundliche Einheiten das Porträt verwenden. Es zählt die Einheit beim Loslassen. Fehlendes Ziel, Wechsel zwischen Freund und Feind oder andere Zusatztasten beim Loslassen brechen ab.
-- `/ec debug` zeigt 30 Sekunden lang Drücken und Loslassen, Zauber-IDs, die Entscheidung bei Weltklicks (self, help, harm oder cancel) und eigene Zauberereignisse im lokalen Chat. Wiederholen zum Beenden. Ein Klick allein bestätigt keinen Zauber. Die optionalen Hinweise `self now` und `self <150ms` zeigen, ob der Client dich gerade oder kurz zuvor als Mausziel gemeldet hat. Sie lösen keinen Zauber aus.
+- `/ec trace` zeichnet bis zu 60 Sekunden normales Spiel auf. Zauber bleiben aktiv. `/ec debug` zeigt zusätzlich Live-Ereignisse. `/ec report` beendet die Aufnahme und öffnet den letzten Bericht zum Kopieren (Strg+A, Strg+C). Der Bericht bleibt beim selben Charakter nach `/reload` erhalten. Kein Upload, keine Namen oder GUIDs.
+- Für den Selbstzaubertest denselben freundlichen Zauber **mit der gewählten Zusatztaste** für Mitte, Maus 4 und 5 belegen. Auf freiem Boden und über einem Gegner probieren. `want` mit `active` vergleichen, danach EC DOWN/UP mit den Zauber-IDs vom Client. Ein Klick oder eine Fehlermeldung allein verrät nicht, welcher Zauber ausgelöst wurde. `self now` und `self <150ms` dienen nur der Beobachtung. Unbelegte Selbstzauber-Kombinationen bleiben für WoW frei.
 
 Fenster an der Titelleiste verschieben. `/ec reset` setzt nur Positionen zurück. `/ec profile` listet die Profile dieses Charakters auf. `/ec profile Tank` wählt Tank und kopiert bei einem neuen Namen die aktuellen Einstellungen. Mit `/reload` anwenden. Mit `/ec profile default` und erneutem Laden kommst du zurück. Alternativer Befehl: `/ecf`.
 

@@ -73,36 +73,43 @@ local function resolved(v)
     return id
 end
 
--- Only a secure click can authorize the world action. There is deliberately
--- no action on the physical button if the wrapper is missing or fails.
+-- Separate secure buttons: the self-cast button has only player spells.
+-- Passing a physical button without a valid matching release does nothing.
+local selfButton
 local worldGuard=[[
     if button~="MiddleButton" and button~="Button4" and button~="Button5" then return false end
     local key="ecpress-"..button
     local mod=(IsAltKeyDown() and "alt-" or "")..(IsControlKeyDown() and "ctrl-" or "")..(IsShiftKeyDown() and "shift-" or "")
-    local side
-    if mod~="" and mod==self:GetAttribute("ecself") then
-        if not UnitIsDead("player") and not UnitIsGhost("player") then side="self" end
-    elseif UnitExists("mouseover") then
-        if PlayerCanAttack("mouseover") then
-            side="harm"
-        elseif PlayerCanAssist("mouseover") and
-            (UnitPlayerOrPetInParty("mouseover") or UnitPlayerOrPetInRaid("mouseover")) then
-            side="help"
-        end
-    end
+    local reserved=self:GetAttribute("ecself")
+    local side,why
+    if self:GetAttribute("unit")=="player" then
+        if mod=="" or mod~=reserved then why="modifier"
+        elseif UnitIsDead("player") or UnitIsGhost("player") then why="dead"
+        else side="self" end
+    elseif mod==reserved then why="reserved"
+    elseif not UnitExists("mouseover") then why="no-unit"
+    elseif PlayerCanAttack("mouseover") then side="harm"
+    elseif PlayerCanAssist("mouseover") and
+        (UnitPlayerOrPetInParty("mouseover") or UnitPlayerOrPetInRaid("mouseover")) then
+        side="help"
+    else why="not-group" end
     local action=side and mod..side
+    local index=button=="MiddleButton" and "3" or button=="Button4" and "4" or "5"
+    local route=side and side..index
+    local spell=route and self:GetAttribute(mod.."spell-"..route)
     if down then
         self:SetAttribute(key,action)
+        self:CallMethod("ReportInput","DOWN",button,mod,side or why,spell)
         return false
     end
     local start=self:GetAttribute(key)
     self:SetAttribute(key,nil)
-    if not start or action~=start then
-        self:CallMethod("ReportRelease",button,"cancel")
+    if why or not start or action~=start or not spell then
+        self:CallMethod("ReportInput","CANCEL",button,mod,why or (not start and "no-start") or (action~=start and "changed") or "unbound",spell)
         return false
     end
-    self:CallMethod("ReportRelease",button,side)
-    return side..(button=="MiddleButton" and "3" or button=="Button4" and "4" or "5")
+    self:CallMethod("ReportInput","UP",button,mod,side,spell)
+    return route
 ]]
 local worldOK=false
 local function worldKey(i) return i>=4 or (i==3 and db.middle) end
@@ -114,25 +121,29 @@ local function assign(b,prefix,i)
         b:SetAttribute(p.."type-"..virtual,id and "spell" or nil)
         b:SetAttribute(p.."spell-"..virtual,id)
         if pair[1]=="friendly" and i>=3 and p~="" then
-            -- A separate secure route leaves the normal mouseover unit intact.
-            b:SetAttribute(p.."unit-self"..i,id and "player" or nil)
-            b:SetAttribute(p.."type-self"..i,id and "spell" or nil)
-            b:SetAttribute(p.."spell-self"..i,id)
+            selfButton:SetAttribute(p.."type-self"..i,id and "spell" or nil)
+            selfButton:SetAttribute(p.."spell-self"..i,id)
         end
     end
+end
+local function worldBinding(p,i)
+    if not (worldOK and db.world and worldKey(i)) then return end
+    local k=p..buttons[i]
+    if selfMode(p) then
+        if db.bindings.friendly[k] then return selfButton end
+    elseif db.bindings.friendly[k] or db.bindings.hostile[k] then return world end
 end
 local function syncWorld()
     if not worldOK then return end
     ClearOverrideBindings(world)
-    world:SetAttribute("ecself",db.selfModifier:lower())
-    for i=3,5 do world:SetAttribute("ecpress-"..buttons[i],nil) end
-    if not db.world then return end
-    for _,prefix in ipairs(mods) do
+    for _,b in ipairs({world,selfButton}) do
+        b:SetAttribute("ecself",db.selfModifier:lower())
+        for i=3,5 do b:SetAttribute("ecpress-"..buttons[i],nil) end
+    end
+    for _,p in ipairs(mods) do
         for i=3,5 do
-            local k=prefix..buttons[i]
-            if worldKey(i) and (db.bindings.friendly[k] or (not selfMode(prefix) and db.bindings.hostile[k])) then
-                SetOverrideBindingClick(world,false,prefix.."BUTTON"..i,world:GetName(),buttons[i])
-            end
+            local dest=worldBinding(p,i)
+            if dest then SetOverrideBindingClick(world,false,p.."BUTTON"..i,dest:GetName(),buttons[i]) end
         end
     end
 end
@@ -245,15 +256,168 @@ local function selfTrace()
     end
     return ""
 end
+local version="0.2.6"
+local observer=CreateFrame("Frame")
+local observing,quiet=false,false
+local capture,reportFrame
+local function clock()
+    return GetTime and GetTime() or 0
+end
+local function record(line,chat)
+    if not observing then return end
+    local lines=capture.lines
+    if #lines>=300 then table.remove(lines,1);capture.dropped=capture.dropped+1 end
+    lines[#lines+1]=string.format("%7.3f  %s",math.max(0,clock()-capture.start),line)
+    if chat and not quiet then U.say(line) end
+end
+local function safeRead(fn,...)
+    if not fn then return nil end
+    local ok,v=pcall(fn,...)
+    if ok and not U.private(v) then return v end
+end
+local function flag(v)
+    if v==nil then return "?" end
+    return v and "1" or "0"
+end
+local function num(v)
+    return not U.private(v) and type(v)=="number" and tostring(v) or "-"
+end
+local function bindingState(p,i)
+    local key=p.."BUTTON"..i
+    local action=safeRead(GetBindingAction,key,true)
+    if not action then action=safeRead(C_KeyBindings and C_KeyBindings.GetBindingByKey,key) end
+    if action==nil then return "?" end
+    if action=="" then return "free" end
+    if action=="CLICK "..world:GetName()..":"..buttons[i] then return "EC-world" end
+    if action=="CLICK "..selfButton:GetName()..":"..buttons[i] then return "EC-self" end
+    return "other"
+end
+local function bindingLine(p,i)
+    local k=p..buttons[i]
+    local stem=p:lower().."spell-"
+    local friendly=world:GetAttribute(stem.."help"..i)
+    local hostile=world:GetAttribute(stem.."harm"..i)
+    local own=selfButton:GetAttribute(stem.."self"..i)
+    local want=worldBinding(p,i)
+    return k.."  help="..num(friendly).." harm="..num(hostile)
+        .." self="..(selfMode(p) and num(own) or "off")
+        .." want="..(want==world and "EC-world" or want==selfButton and "EC-self" or "-").." active="..bindingState(p,i)
+end
+local function setupLog()
+    local meta=C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
+    local toc=safeRead(meta,"EasyCastForever","Version")
+    if type(toc)~="string" or not toc:match("^%d+%.%d+%.%d+[%w%.%-]*$") then toc="?" end
+    local header={"EasyCast Forever  Lua="..version.."  TOC="..toc,
+        mode.text:GetText().."  "..selfMenu.text:GetText().."  "..togglePortraits.text:GetText().."  secure="..flag(worldOK),
+        "Bindings: spell IDs, '-' = none, active = current WoW binding",
+        "Mouse = observed input; EC = secure button; SENT/START/SUCCEEDED = client events"}
+    for _,p in ipairs(mods) do
+        for i=3,5 do
+            local k=p..buttons[i]
+            if p=="" or selfMode(p) or db.bindings.friendly[k] or db.bindings.hostile[k] then
+                header[#header+1]=bindingLine(p,i)
+            end
+        end
+    end
+    return table.concat(header,"\n")
+end
+local function showReport()
+    local saved=EasyCastForeverProfiles.report
+    if not saved then return U.say(L("Zuerst /ec debug starten.","Start /ec debug first.")) end
+    if not reportFrame then
+        local w=math.min(780,UIParent:GetWidth()-30)
+        local h=math.min(500,UIParent:GetHeight()-30)
+        local f=U.window({},"report",L("EasyCast · Diagnosebericht","EasyCast · Diagnostic report"),w,h,-w/2,h/2,icon)
+        f:SetFrameStrata("DIALOG");f:EnableMouse(true)
+        U.button(f.bar,"X",w-33,3,24,24,function() f:Hide() end)
+        U.small(f,L("Mausrad zum Scrollen · Strg+A, Strg+C zum Kopieren","Mouse wheel to scroll · Ctrl+A, Ctrl+C to copy"),17,43,w-36,U.gold)
+        local scroll=CreateFrame("ScrollFrame",nil,f)
+        scroll:SetPoint("TOPLEFT",16,-66);scroll:SetSize(w-32,h-114)
+        local edit=CreateFrame("EditBox",nil,scroll)
+        edit:SetMultiLine(true);edit:SetAutoFocus(false);edit:SetMaxLetters(0)
+        edit:SetFontObject(ChatFontNormal or GameFontHighlight)
+        edit:SetWidth(w-42);edit:SetHeight(h-114)
+        edit:SetJustifyH("LEFT")
+        scroll:SetScrollChild(edit)
+        local function wheel(_,d)
+            scroll:SetVerticalScroll(math.max(0,math.min(scroll:GetVerticalScrollRange(),scroll:GetVerticalScroll()-d*54)))
+        end
+        for _,b in ipairs({scroll,edit}) do b:EnableMouseWheel(true);b:SetScript("OnMouseWheel",wheel) end
+        edit:SetScript("OnEscapePressed",function() f:Hide() end)
+        f:HookScript("OnHide",function() edit:ClearFocus() end)
+        local function selectAll()
+            edit:SetFocus();edit:SetCursorPosition(0);edit:HighlightText()
+            scroll:SetVerticalScroll(0)
+        end
+        U.button(f,L("Alles markieren","Select all"),16,h-37,158,25,selectAll)
+        U.button(f,L("Schließen","Close"),w-134,h-37,118,25,function() f:Hide() end)
+        f.load=function(text)
+            f:Show()
+            edit:SetText(text)
+            if edit.GetNumLines then
+                local _,size=edit:GetFont()
+                edit:SetHeight(math.max(h-114,(edit:GetNumLines()+1)*((size or 14)+3)))
+            end
+            selectAll()
+        end
+        reportFrame=f
+    end
+    reportFrame.load(saved)
+end
+local function unitTag(u)
+    if not u or not UnitExists(u) then return "none" end
+    if safeRead(UnitIsUnit,u,"player") then return "self" end
+    if UnitCanAttack("player",u) then return "enemy" end
+    if UnitPlayerOrPetInParty(u) or UnitPlayerOrPetInRaid(u) then return "group" end
+    if UnitCanAssist("player",u) then return "friendly" end
+    return "other"
+end
+local function snapshot()
+    local focus=GetMouseFoci and GetMouseFoci()[1] or safeRead(GetMouseFocus)
+    local place=not focus and "none" or focus==WorldFrame and "world" or portraits[focus] and "portrait" or "UI"
+    local plate=safeRead(C_NamePlate and C_NamePlate.GetNamePlateForUnit,"player")
+    if plate and focus==plate then place="own-plate" end
+    local tip="-"
+    if GameTooltip.GetUnit and GameTooltip:IsShown() then
+        local ok,_,u=pcall(GameTooltip.GetUnit,GameTooltip)
+        if ok and not U.private(u) and type(u)=="string" then tip=unitTag(u) end
+    end
+    local same="?"
+    local a,b=safeRead(UnitGUID,"player"),safeRead(UnitGUID,"mouseover")
+    if a and b then same=flag(a==b) end
+    return "focus="..place.." mouse="..unitTag("mouseover").." sameGUID="..same
+        .." playerHighlight="..flag(safeRead(UnitHasMouseoverHighlight,"player"))
+        .." tip="..tip.." target="..unitTag("target").." camera="..flag(safeRead(IsMouselooking))
+end
+local function reportState(force)
+    local ok,state=pcall(snapshot)
+    if not ok then state="state unavailable" end
+    if force or capture.state~=state then
+        capture.state=state
+        record(state)
+    end
+end
+local function sampleButtons()
+    for i=3,5 do
+        local held=safeRead(IsMouseButtonDown,buttons[i])
+        if held~=nil and held~=(capture.held[i] or false) then
+            capture.held[i]=held
+            record("POLL "..buttons[i].." "..(held and "down" or "up"))
+        end
+    end
+end
 local function debugClick(event,button)
     if U.private(button) then return end
     local i
     for index,name in ipairs(buttons) do if name==button then i=index end end
     if not i then return end
+    local totals=event=="GLOBAL_MOUSE_DOWN" and capture.down or capture.up
+    totals[i]=(totals[i] or 0)+1
     local b=mousePortrait()
     local u=b and b:GetAttribute("unit") or "mouseover"
     if U.private(u) or type(u)~="string" then return end
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
+    if i>=3 then record(bindingLine(p,i)) end
     local group,kind=disposition(u,not b,p)
     if kind=="self" then u="player" end
     local status
@@ -261,18 +425,15 @@ local function debugClick(event,button)
         status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button)
     elseif i<3 then status=L("Nur Porträt","Portrait only")
     elseif not db.world or not worldKey(i) then status=L("Welt aus","World off")
-    elseif GetBindingAction and (db.bindings.friendly[p..button] or (not selfMode(p) and db.bindings.hostile[p..button])) then
-        local active=GetBindingAction(p.."BUTTON"..i,true)
-        if not U.private(active) and active~="CLICK "..world:GetName()..":"..button then
-            status=L("Andere Bindung","Other binding")
-        end
+    elseif selfMode(p) and not db.bindings.friendly[p..button] then
+        status=L("Selbstzauber unbelegt","No self-cast binding")
     end
     if not status and not group then
         status=kind=="group" and L("Nicht in Gruppe","Outside group") or L("Kein Ziel","No unit")
     end
     if not status then
         local route=b and b:GetAttribute(p:lower()..kind.."button"..i) or (not b and kind..i)
-        local id=route and (b or world):GetAttribute(p:lower().."spell-"..route)
+        local id=route and (b or (kind=="self" and selfButton or world)):GetAttribute(p:lower().."spell-"..route)
         status=not U.private(id) and type(id)=="number" and kind.." "..id or L("Unbelegt","Unbound")
     end
     local trace=""
@@ -280,48 +441,77 @@ local function debugClick(event,button)
         local ok,value=pcall(selfTrace)
         if ok then trace=value end
     end
-    U.say((event=="GLOBAL_MOUSE_DOWN" and "DOWN" or "UP").." · "..u.." · "..p..button.." · "..status..trace)
+    record((event=="GLOBAL_MOUSE_DOWN" and "DOWN" or "UP").." · "..u.." · "..p..button.." · "..status..trace..(b and " [portrait]" or " [input]"),true)
 end
-local observer=CreateFrame("Frame")
-local observing=false
-local function debugToggle()
-    lastSelf=nil
-    if observing then
-        observer:UnregisterAllEvents()
-        observer:SetScript("OnUpdate",nil)
-        observer:SetScript("OnEvent",nil)
-        observing=false
-        U.say(L("Diagnose aus.","Diagnostics off."))
-        return
-    end
-    observing=true
-    local count=0
-    for b in pairs(portraits) do
-        if b:IsVisible() then count=count+1 end
-    end
-    U.say("0.2.5 · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 30 s · sichtbare Porträts: ","Diagnostics 30 s · visible portraits: ")..count)
-    local elapsed=0
-    observer:SetScript("OnUpdate",function(_,dt)
-        elapsed=elapsed+dt
-        if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
-        if elapsed>=30 then debugToggle() end
-    end)
-    observer:SetScript("OnEvent",function(_,event,unit,guid,id)
-        if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
-            if not pcall(debugClick,event,unit) then U.say(event.." · ?") end
-        elseif event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN" then
-            if not U.private(unit) and unit=="EasyCastForever" then U.say(event) end
-        elseif event=="UI_ERROR_MESSAGE" then
-            if not U.private(unit) and type(unit)=="number" then U.say("UI: "..unit) end
-        elseif not U.private(unit) and unit=="player" then
-            U.say(event:sub(16).." · "..(not U.private(id) and type(id)=="number" and id or "–"))
+local function stopDebug(reason)
+    if not observing then return end
+    record("STOP "..reason)
+    observing=false
+    observer:UnregisterAllEvents()
+    observer:SetScript("OnUpdate",nil)
+    observer:SetScript("OnEvent",nil)
+    local counts={}
+    for i=3,5 do counts[#counts+1]=buttons[i].."="..(capture.down[i] or 0).."/"..(capture.up[i] or 0) end
+    EasyCastForeverProfiles.report=capture.header.."\nMouse DOWN/UP: "..table.concat(counts,"  ")
+        .."  dropped="..capture.dropped.."\n"..table.concat(capture.lines,"\n")
+    lastSelf=nil;capture=nil
+    if reason~="logout" then U.say(L("Diagnose gespeichert: /ec report","Diagnostics saved: /ec report")) end
+end
+local function debugEvent(_,event,unit,a,b,c)
+    if event=="PLAYER_LOGOUT" then stopDebug("logout");return end
+    if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
+        if not pcall(debugClick,event,unit) then record(event.." · ?",true) end
+        reportState(true)
+    elseif event=="UPDATE_MOUSEOVER_UNIT" then
+        reportState(false)
+    elseif event=="MODIFIER_STATE_CHANGED" then
+        record("MOD "..prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()))
+    elseif event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN" then
+        record(event..(not U.private(unit) and unit=="EasyCastForever" and " EC" or " other/unknown"),true)
+    elseif event=="UI_ERROR_MESSAGE" then
+        local range=not U.private(a) and type(a)=="string" and
+            (a==ERR_OUT_OF_RANGE or a==SPELL_FAILED_OUT_OF_RANGE or a==ERR_SPELL_OUT_OF_RANGE)
+        record("UI: "..num(unit)..(range and " OUT_OF_RANGE" or ""),true)
+    elseif not U.private(unit) and unit=="player" then
+        local id=b
+        local recipient=""
+        if event=="UNIT_SPELLCAST_SENT" then
+            id=c
+            local me=safeRead(UnitName,"player")
+            if not U.private(a) and type(a)=="string" and a~="" and me then
+                recipient=(a:match("^[^-]+")==me) and " recipient=self-name" or " recipient=other-name"
+            else recipient=" recipient=?" end
         end
-    end)
-    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","GLOBAL_MOUSE_UP","ADDON_ACTION_BLOCKED","ADDON_ACTION_FORBIDDEN","UNIT_SPELLCAST_START","UNIT_SPELLCAST_SUCCEEDED",
-        "UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_INTERRUPTED","UI_ERROR_MESSAGE"}) do
-        local ok,accepted=pcall(observer.RegisterEvent,observer,event)
-        if not ok or accepted==false then U.say(event.." –") end
+        record(event:sub(16).." · "..num(id)..recipient,true)
     end
+end
+local function debugToggle(silent)
+    if observing then stopDebug("manual");return end
+    if reportFrame then reportFrame:Hide() end
+    if menu then menu:Hide() end
+    lastSelf=nil
+    quiet=silent
+    local ok,header=pcall(setupLog)
+    capture={lines={},start=clock(),dropped=0,down={},up={},held={},header=ok and header or ("EasyCast "..version.." · settings unavailable")}
+    observing=true
+    U.say(version.." · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 60 s · /ec report","Recording 60 s · /ec report"))
+    local elapsed,dtState=0,0
+    observer:SetScript("OnUpdate",function(_,dt)
+        elapsed=elapsed+dt;dtState=dtState+dt
+        if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
+        if IsMouseButtonDown then pcall(sampleButtons) end
+        if dtState>=0.05 then dtState=0;reportState(false) end
+        if elapsed>=60 then stopDebug("timeout") end
+    end)
+    observer:SetScript("OnEvent",debugEvent)
+    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","GLOBAL_MOUSE_UP","MODIFIER_STATE_CHANGED","UPDATE_MOUSEOVER_UNIT",
+        "ADDON_ACTION_BLOCKED","ADDON_ACTION_FORBIDDEN","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START",
+        "UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET",
+        "UNIT_SPELLCAST_INTERRUPTED","UI_ERROR_MESSAGE","PLAYER_LOGOUT"}) do
+        local registered,accepted=pcall(observer.RegisterEvent,observer,event)
+        if not registered or accepted==false then record("Unavailable: "..event) end
+    end
+    reportState(true)
 end
 local function paint()
     local count=0
@@ -518,17 +708,25 @@ U.login(function()
     db.bindings=db.bindings or {}
     db.bindings.friendly=db.bindings.friendly or {}
     db.bindings.hostile=db.bindings.hostile or {}
-    world=CreateFrame("Button","EasyCastForeverMouseover",UIParent,"SecureActionButtonTemplate")
-    world:SetPoint("TOPLEFT");world:SetSize(1,1);world:EnableMouse(false)
-    world:SetAttribute("unit","mouseover")
-    world:SetAttribute("useOnKeyDown",false)
-    world:RegisterForClicks("AnyDown","AnyUp")
-    function world:ReportRelease(button,side)
-        if observing then U.say("EC · "..button.." · "..side) end
+    local function makeSecure(name,unit)
+        local b=CreateFrame("Button",name,UIParent,"SecureActionButtonTemplate")
+        b:SetPoint("TOPLEFT");b:SetSize(1,1);b:EnableMouse(false)
+        b:SetAttribute("unit",unit)
+        b:SetAttribute("useOnKeyDown",false)
+        b:RegisterForClicks("AnyDown","AnyUp")
+        function b:ReportInput(phase,button,mod,choice,id)
+            if not observing then return end
+            record("EC · "..button.." · "..choice.."  "..phase.." mod="..(mod=="" and "none" or mod)
+                .." unit="..unit.." spell="..num(id),phase~="DOWN")
+        end
+        return b
     end
+    world=makeSecure("EasyCastForeverMouseover","mouseover")
+    selfButton=makeSecure("EasyCastForeverSelf","player")
     if SetOverrideBindingClick and ClearOverrideBindings and SecureHandlerWrapScript
         and UnitPlayerOrPetInParty and UnitPlayerOrPetInRaid then
         worldOK=pcall(SecureHandlerWrapScript,world,"OnClick",world,worldGuard)
+            and pcall(SecureHandlerWrapScript,selfButton,"OnClick",selfButton,worldGuard)
     end
     if not worldOK then db.world=false end
     local function refreshSpells()
@@ -567,9 +765,13 @@ U.login(function()
     end)
     U.mini(db,"EasyCast",icon,3.54,open,L("Zauberbelegung","Spell bindings"))
     U.commands("EASYCASTFOREVER","ec",function(msg)
-        if msg=="debug" then debugToggle()
+        if msg=="debug" then debugToggle(false)
+        elseif msg=="trace" or msg=="record on" then
+            if not observing then debugToggle(true) end
+        elseif msg=="trace stop" or msg=="record off" then stopDebug("manual")
+        elseif msg=="report" then stopDebug("report");showReport()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
-    U.say("0.2.5 · "..L("/ec · Belegung    /ec debug · Diagnose","/ec · Bindings    /ec debug · Diagnostics"))
+    U.say(version.." · /ec    /ec debug    /ec report")
 end)
