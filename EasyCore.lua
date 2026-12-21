@@ -168,8 +168,11 @@ function U.mini(db,title,icon,angle,action,note)
     if not Minimap then return end
     local b=CreateFrame("Button",addon.."Mini",Minimap)
     b:SetSize(32,32);b:SetFrameLevel(Minimap:GetFrameLevel()+8)
-    local tx=U.icon(b,icon,3,3,26,true)
-    if tx.SetMask then tx:SetMask("Interface\\CharacterFrame\\TempPortraitAlphaMask") end
+    -- Keep the artwork inside the ring without sampling a portrait mask.
+    local tx=b:CreateTexture(nil,"ARTWORK")
+    tx:SetSize(20,20);tx:SetPoint("CENTER",b,"CENTER",0,0)
+    tx:SetTexture(icon)
+    b.icon=tx
     local rim=b:CreateTexture(nil,"OVERLAY")
     rim:SetPoint("TOPLEFT",-1,1);rim:SetSize(54,54)
     rim:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")

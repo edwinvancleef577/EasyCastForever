@@ -2,7 +2,7 @@
 
 Bind spells to five mouse buttons for friendly and hostile units separately.
 
-**0.2.1-alpha · Interface 16001 · VanCleef**  
+**0.2.2-alpha · Interface 16001 · VanCleef**
 Tested with simulated Lua events. In-game verification is pending.
 
 ## Installation
