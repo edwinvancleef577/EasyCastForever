@@ -3,10 +3,8 @@ local L=U.L
 local mods={"","SHIFT-","CTRL-","ALT-","CTRL-SHIFT-","ALT-SHIFT-","ALT-CTRL-","ALT-CTRL-SHIFT-"}
 local buttons={"LeftButton","RightButton","MiddleButton","Button4","Button5"}
 local labels={L("Links","Left"),L("Rechts","Right"),L("Mitte","Middle"),L("Maus 4","Mouse 4"),L("Maus 5","Mouse 5")}
-local units={"player","pet","target","party1","partypet1","party2","partypet2","party3","partypet3","party4","partypet4"}
-local roles={L("Ich","Me"),"Pet",L("Ziel","Target"),L("Gruppe 1","Party 1"),"Pet 1",L("Gruppe 2","Party 2"),"Pet 2",L("Gruppe 3","Party 3"),"Pet 3",L("Gruppe 4","Party 4"),"Pet 4"}
-local db,bar,menu,world,hover,hint,undo,notice,counter,mode,toggleBar,toggleTips,revert
-local rows,frames,keys,hints={},{},{},{}
+local db,menu,world,hint,undo,notice,counter,mode,togglePortraits,toggleTips,revert
+local rows,keys,hints={},{},{}
 local icon=U.media.."Icon"
 local mi=1
 local function key(i) return mods[mi]..buttons[i] end
@@ -43,6 +41,116 @@ local function pretty(p)
     if p=="" then return L("Ohne Zusatz","No modifier") end
     return p:sub(1,-2):gsub("CTRL",L("STRG","CTRL")):gsub("%-"," + ")
 end
+-- Use the unit already bound to each native button. Never replace its
+-- OnClick script or write the client's click-casting profile.
+local portraits={}
+local pending=true
+local function syncPortrait(b)
+    if not b or not b.GetAttribute or not b.SetAttribute or (b.IsForbidden and b:IsForbidden()) then return end
+    local owned=portraits[b] or {}
+    portraits[b]=owned
+    for _,mod in ipairs(mods) do
+        local p=mod:lower()
+        for i,button in ipairs(buttons) do
+            for _,kind in ipairs({"help","harm"}) do
+                local group=kind=="help" and "friendly" or "hostile"
+                local v=not db.portraitsOff and db.bindings[group][mod..button]
+                local key=p..kind.."button"..i
+                local route="ecf"..kind..i
+                local attr=p.."spell-"..route
+                local action=p.."type-"..route
+                local current=b:GetAttribute(key)
+                if owned[key] and current~=route then owned[key]=nil end
+                if v and v.spellID then
+                    if owned[key] or (current==nil and b:GetAttribute(p,kind.."button",tostring(i))==nil) then
+                        if b:GetAttribute(attr)~=v.spellID then b:SetAttribute(attr,v.spellID) end
+                        if not owned[key] then
+                            b:SetAttribute(action,"spell")
+                            b:SetAttribute(key,route)
+                            owned[key]=true
+                        end
+                    end
+                elseif owned[key] then
+                    b:SetAttribute(key,nil)
+                    b:SetAttribute(action,nil)
+                    b:SetAttribute(attr,nil)
+                    owned[key]=nil
+                end
+            end
+        end
+    end
+end
+local function syncPortraits()
+    pending=true
+    if InCombatLockdown() then return end
+    pending=false
+    syncPortrait(PlayerFrame);syncPortrait(TargetFrame);syncPortrait(PetFrame)
+    for i=1,4 do
+        local member=PartyFrame and PartyFrame["MemberFrame"..i] or _G["PartyMemberFrame"..i]
+        syncPortrait(member)
+        syncPortrait(member and member.PetFrame or _G["PartyMemberFrame"..i.."PetFrame"])
+    end
+    if CompactPartyFrame then
+        for _,b in ipairs(CompactPartyFrame.memberUnitFrames or {}) do syncPortrait(b) end
+        for _,b in ipairs(CompactPartyFrame.petUnitFrames or {}) do syncPortrait(b) end
+    end
+end
+local function mousePortrait()
+    local b
+    if GetMouseFoci then b=GetMouseFoci()[1] elseif GetMouseFocus then b=GetMouseFocus() end
+    if b and portraits[b] and not (b.IsForbidden and b:IsForbidden()) then return b end
+end
+local observer=CreateFrame("Frame")
+local observing=false
+local function debugToggle()
+    if observing then
+        observer:UnregisterAllEvents()
+        observer:SetScript("OnUpdate",nil)
+        observer:SetScript("OnEvent",nil)
+        observing=false
+        U.say(L("Diagnose aus.","Diagnostics off."))
+        return
+    end
+    observing=true
+    local count=0
+    for b in pairs(portraits) do
+        if b:IsVisible() then count=count+1 end
+    end
+    U.say(L("Diagnose 30 s · sichtbare Porträts: ","Diagnostics 30 s · visible portraits: ")..count)
+    local elapsed=0
+    observer:SetScript("OnUpdate",function(_,dt)
+        elapsed=elapsed+dt
+        if elapsed>=30 then debugToggle() end
+    end)
+    observer:SetScript("OnEvent",function(_,event,unit,guid,id)
+        if event=="GLOBAL_MOUSE_DOWN" then
+            local b=mousePortrait()
+            if U.private(unit) then return end
+            local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
+            local u=b and b:GetAttribute("unit") or "mouseover"
+            if U.private(u) or type(u)~="string" then return end
+            local from=b and L("Porträt","Portrait") or L("Außerhalb","Outside")
+            local i
+            for index,name in ipairs(buttons) do if name==unit then i=index end end
+            if not i then return end
+            local source=b or (db.world and i>=4 and world)
+            local target=UnitCanAttack("player",u) and "harm" or (UnitCanAssist("player",u) and "help")
+            local route=source and target and source:GetAttribute(p:lower()..target.."button"..i)
+            if U.private(route) or type(route)~="string" then route=nil end
+            local spell=route and source:GetAttribute(p:lower().."spell-"..route)
+            U.say(from.." · "..u.." · "..p..unit.." · "..(not U.private(spell) and type(spell)=="number" and tostring(spell) or "–"))
+        elseif event=="UI_ERROR_MESSAGE" then
+            if not U.private(unit) and type(unit)=="number" then U.say("UI: "..unit) end
+        elseif not U.private(unit) and unit=="player" then
+            U.say(event:sub(16).." · "..(not U.private(id) and type(id)=="number" and id or "–"))
+        end
+    end)
+    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","UNIT_SPELLCAST_START","UNIT_SPELLCAST_SUCCEEDED",
+        "UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_INTERRUPTED","UI_ERROR_MESSAGE"}) do
+        local ok,accepted=pcall(observer.RegisterEvent,observer,event)
+        if not ok or accepted==false then U.say(event.." –") end
+    end
+end
 local function paint()
     local count=0
     for _,r in ipairs(rows) do
@@ -65,9 +173,9 @@ local function paint()
     for _,b in ipairs(keys) do
         U.active(b,(b.mod=="" and mi==1) or (b.mod~="" and mods[mi]:find(b.mod,1,true)~=nil))
     end
-    U.active(mode,db.world);U.active(toggleBar,not db.hideBar);U.active(toggleTips,not db.hideTips)
+    U.active(mode,db.world);U.active(togglePortraits,not db.portraitsOff);U.active(toggleTips,not db.hideTips)
     mode.text:SetText(db.world and L("Welt 4/5: An","World 4/5: On") or L("Welt 4/5: Aus","World 4/5: Off"))
-    toggleBar.text:SetText(db.hideBar and L("Klickfelder: Aus","Unit buttons: Off") or L("Klickfelder: An","Unit buttons: On"))
+    togglePortraits.text:SetText(db.portraitsOff and L("Porträts: Aus","Portraits: Off") or L("Porträts: An","Portraits: On"))
     toggleTips.text:SetText(db.hideTips and L("Hinweise: Aus","Hints: Off") or L("Hinweise: An","Hints: On"))
     revert:SetShown(undo~=nil)
 end
@@ -78,7 +186,7 @@ local function change(group,p,i,v,restore)
     if not v and not old then return end
     if restore then undo=nil else undo={group=group,p=p,i=i,old=old} end
     db.bindings[group][k]=v
-    for _,b in ipairs(frames) do assign(b,p,i) end
+    syncPortraits()
     assign(world,p,i)
     if i>=4 then syncWorld() end
     notice:SetText((restore and L("Wiederhergestellt","Restored") or (v and L("Gespeichert","Saved") or L("Entfernt","Removed"))).."  ·  "..(group=="friendly" and L("Freundlich","Friendly") or L("Feindlich","Hostile")).."  ·  "..labels[i].."  ·  "..pretty(p))
@@ -95,10 +203,6 @@ local function edit(r,clear)
     end
     GameTooltip:Hide()
     change(r.group,mods[mi],r.index,v)
-end
-local function showBar()
-    if U.lock() then return end
-    db.hideBar=not db.hideBar;hover=nil;bar:SetShown(not db.hideBar);paint()
 end
 local function bindingCell(group,i,x,y)
     local r=U.button(menu,"",x,y,213,40)
@@ -149,7 +253,10 @@ local function makeMenu()
     end
     U.small(menu,L("Zauber aus dem Buch hier ablegen. Rechtsklick entfernt eine Belegung.","Drop a spell from the spellbook. Right-click a binding to clear it."),16,338,532)
     U.line(menu,15,360,532,1,U.brass)
-    toggleBar=U.button(menu,"",15,371,172,26,showBar)
+    togglePortraits=U.button(menu,"",15,371,172,26,function()
+        if U.lock() then return end
+        db.portraitsOff=not db.portraitsOff;syncPortraits();paint()
+    end)
     toggleTips=U.button(menu,"",195,371,172,26,function() db.hideTips=not db.hideTips;paint() end)
     mode=U.button(menu,"",375,371,172,26,function()
         if U.lock() then return end
@@ -158,7 +265,7 @@ local function makeMenu()
         notice:SetText(db.world and L("Belegte Seitentasten sind global reserviert.","Bound side buttons are now reserved globally.") or L("Seitentasten wieder freigegeben.","Side buttons released."))
     end)
     U.tip(mode,L("Weltklicks","World clicks"),L("Reserviert belegte Kombinationen mit Maus 4/5 global, auch ohne passendes Ziel. Wirkt auf die Einheit unter der Maus.","Reserves assigned Mouse 4/5 combinations globally, even without a valid target. Casts on the unit under the cursor."))
-    U.tip(toggleBar,L("Klickfelder","Unit buttons"),L("Eigene Felder für dich, dein Ziel, die Gruppe und Begleiter.","Buttons for you, your target, party and pets."))
+    U.tip(togglePortraits,L("Porträts","Portraits"),L("Zaubern auf den WoW-Porträts von Spieler, Ziel, Gruppe und Begleitern.","Cast on WoW's player, target, party and pet frames."))
     U.tip(toggleTips,L("Zauberhinweise","Spell hints"),L("Zeigt beim Überfahren nur die passenden Belegungen für deine aktuell gedrückten Zusatztasten.","Show matching bindings for the modifiers you are holding."))
     notice=U.small(menu,L("Shift, Strg und Alt lassen sich kombinieren.","Combine Shift, Ctrl and Alt as needed."),16,404,395)
     revert=U.button(menu,L("Rückgängig","Undo"),428,400,119,21,function()
@@ -181,7 +288,10 @@ local function makeHints()
     hint.mod=U.small(hint,"",0,37,156,U.gold,"CENTER")
 end
 local function hintsForUnit()
-    if db.hideTips or (not hover and not db.world) then if hint:IsShown() then hint:Hide() end;return end
+    if db.hideTips then hint:Hide();return end
+    local b=mousePortrait()
+    local hover=b and not db.portraitsOff and b:GetAttribute("unit")
+    if (b and db.portraitsOff) or (not hover and not db.world) then hint:Hide();return end
     local u=hover or "mouseover"
     if not UnitExists(u) then hint:Hide();return end
     local group
@@ -192,7 +302,8 @@ local function hintsForUnit()
     local n=0
     for i=hover and 1 or 4,5 do
         local v=db.bindings[group][p..buttons[i]]
-        if v then
+        local route=hover and portraits[b][p:lower()..(group=="friendly" and "help" or "harm").."button"..i]
+        if v and (not hover or route) then
             n=n+1
             local c=hints[n];local _,tex=U.spell(v.spellID)
             c.mouse:SetTexture(glyph(i));c.spell:SetTexture(tex or 134400);c:Show()
@@ -207,41 +318,6 @@ local function hintsForUnit()
     hint:ClearAllPoints();hint:SetPoint("BOTTOMLEFT",UIParent,"BOTTOMLEFT",x/scale+16,y/scale+22)
     hint:Show()
 end
-local function readUnit(b,i)
-    local u=units[i]
-    if not UnitExists(u) then return end
-    local name=UnitName(u)
-    b.label:SetText(not U.private(name) and name or roles[i])
-    local color={.35,.61,.45}
-    if u:find("pet") then color={.29,.70,.78}
-    elseif UnitCanAttack("player",u) then color={.83,.30,.23}
-    elseif RAID_CLASS_COLORS then
-        local _,class=UnitClass(u)
-        local c=not U.private(class) and class and RAID_CLASS_COLORS[class]
-        if c then color={c.r,c.g,c.b} end
-    end
-    b.hp:SetStatusBarColor(color[1]*.45,color[2]*.45,color[3]*.45,1)
-    U.color(b.stripe,color)
-    b.hp:SetMinMaxValues(0,UnitHealthMax(u))
-    b.hp:SetValue(UnitHealth(u))
-end
-local function field(i,x,y,w)
-    local b=U.secure(bar,x,y,w,26);frames[i]=b
-    b:SetAttribute("unit",units[i])
-    local hp=CreateFrame("StatusBar",nil,b);b.hp=hp;hp:EnableMouse(false)
-    hp:SetPoint("TOPLEFT",1,-1);hp:SetPoint("BOTTOMRIGHT",-1,1)
-    hp:SetStatusBarTexture("Interface\\Buttons\\WHITE8X8")
-    b.stripe=U.line(hp,0,0,3,24,U.brass,"OVERLAY")
-    b.label=U.label(hp,roles[i],8,5,w-12)
-    if i==3 then
-        b.label:SetWidth(w-58)
-        U.small(hp,L("ZIEL","TARGET"),w-56,7,50,U.gold,"RIGHT")
-    end
-    b:SetScript("OnEnter",function() hover=units[i] end)
-    b:SetScript("OnLeave",function() hover=nil;hint:Hide() end)
-    b:SetScript("OnHide",function() if hover==units[i] then hover=nil end end)
-    if RegisterUnitWatch then RegisterUnitWatch(b) end
-end
 local function open()
     if menu:IsShown() then menu:Hide() else menu:Show();paint() end
 end
@@ -250,15 +326,6 @@ U.login(function()
     db.bindings=db.bindings or {}
     db.bindings.friendly=db.bindings.friendly or {}
     db.bindings.hostile=db.bindings.hostile or {}
-    bar=U.window(db,"bar","EasyCast",214,35,-515,126,icon)
-    bar:SetClampRectInsets(0,0,0,-174)
-    U.button(bar.bar,"/ec",158,4,46,22,open)
-    field(1,0,37,126);field(2,129,37,85);field(3,0,66,214)
-    for i=1,4 do
-        field(2*i+2,0,66+i*29,126)
-        field(2*i+3,129,66+i*29,85)
-    end
-    bar:SetShown(not db.hideBar)
     world=CreateFrame("Button","EasyCastForeverMouseover",UIParent,"SecureActionButtonTemplate")
     world:SetPoint("TOPLEFT");world:SetSize(1,1);world:EnableMouse(false)
     world:SetAttribute("unit","mouseover")
@@ -266,7 +333,6 @@ U.login(function()
     world:RegisterForClicks("AnyDown","AnyUp")
     for _,p in ipairs(mods) do
         for i=1,5 do
-            for _,b in ipairs(frames) do assign(b,p,i) end
             assign(world,p,i)
         end
     end
@@ -274,46 +340,28 @@ U.login(function()
     else syncWorld() end
     makeMenu();makeHints()
     local tick=CreateFrame("Frame")
-    local t,ht=.3,.1
-    for _,event in ipairs({"UNIT_HEALTH","UNIT_MAXHEALTH","UNIT_NAME_UPDATE","UNIT_PET","PLAYER_TARGET_CHANGED","GROUP_ROSTER_UPDATE"}) do
+    syncPortraits()
+    local ht=0
+    for _,event in ipairs({"PLAYER_ENTERING_WORLD","GROUP_ROSTER_UPDATE","UNIT_PET","PLAYER_REGEN_ENABLED","EDIT_MODE_LAYOUTS_UPDATED"}) do
         pcall(tick.RegisterEvent,tick,event)
     end
-    tick:SetScript("OnEvent",function(_,event,unit)
-        if db.hideBar then return end
-        if event=="UNIT_HEALTH" or event=="UNIT_MAXHEALTH" then
-            if U.private(unit) then return end
-            for i,b in ipairs(frames) do
-                if unit==units[i] and b:IsShown() then
-                    if not pcall(readUnit,b,i) then b.hp:SetValue(0) end
-                    return
-                end
-            end
-        else t=1 end
-    end)
+    tick:SetScript("OnEvent",function() pending=true end)
+    if hooksecurefunc and CompactPartyFrame_Generate then
+        hooksecurefunc("CompactPartyFrame_Generate",function() pending=true end)
+    end
     tick:SetScript("OnUpdate",function(_,dt)
-        t=t+dt;ht=ht+dt
-        if t>=.6 then
-            t=0
-            if not db.hideBar then
-                for i,b in ipairs(frames) do
-                    if b:IsShown() and not pcall(readUnit,b,i) then
-                        b.label:SetText(roles[i]);b.hp:SetValue(0);U.color(b.stripe,U.brass)
-                    end
-                end
-            end
-        end
+        if pending and not InCombatLockdown() then syncPortraits() end
+        ht=ht+dt
         if ht>=.055 then
             ht=0
             if not pcall(hintsForUnit) then hint:Hide() end
         end
     end)
-    U.mini(db,"EasyCast",icon,3.54,function(mouse)
-        if mouse=="RightButton" then showBar() else open() end
-    end,L("Links: Belegung\nRechts: Klickfelder","Left: Bindings\nRight: Unit buttons"))
+    U.mini(db,"EasyCast",icon,3.54,open,L("Zauberbelegung","Spell bindings"))
     U.commands("EASYCASTFOREVER","ec",function(msg)
-        if msg=="bar" then showBar()
+        if msg=="debug" then debugToggle()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
-    U.say(L("/ec · Belegung    /ec bar · Klickfelder","/ec · Bindings    /ec bar · Unit buttons"))
+    U.say(L("/ec · Belegung    /ec debug · Diagnose","/ec · Bindings    /ec debug · Diagnostics"))
 end)
