@@ -265,7 +265,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.2.7"
+local version="0.2.8"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -380,30 +380,148 @@ local function unitTag(u)
     if UnitCanAssist("player",u) then return "friendly" end
     return "other"
 end
-local function snapshot()
-    local focus=GetMouseFoci and GetMouseFoci()[1] or safeRead(GetMouseFocus)
-    local place=not focus and "none" or focus==WorldFrame and "world" or portraits[focus] and "portrait" or "UI"
-    local plate=safeRead(C_NamePlate and C_NamePlate.GetNamePlateForUnit,"player")
-    if plate and focus==plate then place="own-plate" end
-    local tip="-"
-    if GameTooltip.GetUnit and GameTooltip:IsShown() then
-        local ok,_,u=pcall(GameTooltip.GetUnit,GameTooltip)
-        if ok and not U.private(u) and type(u)=="string" then tip=unitTag(u) end
+-- The visible GameTooltip can lag behind the world cursor. Keep both
+-- apart from mouseover and never pass observations into secure actions.
+local probe
+local function tag(u) return safeRead(unitTag,u) or "?" end
+local function field(t,k)
+    if U.private(t) or type(t)~="table" then return end
+    local v=t[k]
+    if not U.private(v) then return v end
+end
+local function worldReading(own,hover)
+    if not (C_TooltipInfo and C_TooltipInfo.GetWorldCursor) then return "unavailable" end
+    local data=C_TooltipInfo.GetWorldCursor()
+    if U.private(data) then return "?" end
+    if not data then return "none" end
+    local kind=field(data,"type")
+    local types=Enum and Enum.TooltipDataType or {}
+    local label="other"
+    if kind==nil then label="?"
+    elseif kind==(types.Unit or 2) then label="unit"
+    elseif kind==(types.Object or 4) then label="object"
+    elseif kind==(types.Corpse or 3) then label="corpse" end
+    local guid=field(data,"guid") or field(data,"healthGUID")
+    if guid and guid~="" then
+        if own and guid==own then label=label..":self"
+        elseif hover and guid==hover then label=label..":mouseover"
+        elseif own then label=label..":other" end
     end
-    local same="?"
-    local a,b=safeRead(UnitGUID,"player"),safeRead(UnitGUID,"mouseover")
-    if a and b then same=flag(a==b) end
-    return "focus="..place.." mouse="..unitTag("mouseover").." sameGUID="..same
-        .." playerHighlight="..flag(safeRead(UnitHasMouseoverHighlight,"player"))
-        .." tip="..tip.." target="..unitTag("target").." camera="..flag(safeRead(IsMouselooking))
+    local first=field(field(data,"lines"),1)
+    return label,field(first,"leftText")
+end
+local function visibleTip()
+    if not GameTooltip or not GameTooltip:IsShown() then return "none" end
+    if not GameTooltip.GetUnit then return "unavailable" end
+    local _,u=GameTooltip:GetUnit()
+    if U.private(u) then return "?" end
+    return type(u)=="string" and tag(u) or "other"
+end
+local function focusReading()
+    local frames=GetMouseFoci and GetMouseFoci() or {safeRead(GetMouseFocus)}
+    if not frames or #frames==0 then return "none" end
+    local playerPlate=safeRead(C_NamePlate and C_NamePlate.GetNamePlateForUnit,"player")
+    local mousePlate=safeRead(C_NamePlate and C_NamePlate.GetNamePlateForUnit,"mouseover")
+    local hits={}
+    for i=1,math.min(4,#frames) do
+        local f=frames[i]
+        local label="UI"
+        for depth=1,5 do
+            if not f or U.private(f) or (f.IsForbidden and f:IsForbidden()) then break end
+            if f==WorldFrame then
+                if depth==1 then label="world" end
+                break
+            elseif portraits[f] then
+                label="portrait:"..tag(safeRead(f.GetAttribute,f,"unit"));break
+            elseif f==playerPlate then label="own-plate";break
+            elseif f==mousePlate then label="mouse-plate";break end
+            f=safeRead(f.GetParent,f)
+        end
+        hits[i]=label
+    end
+    return table.concat(hits,",")
+end
+local function snapshot()
+    local own,hover=safeRead(UnitGUID,"player"),safeRead(UnitGUID,"mouseover")
+    local same=own and hover and flag(own==hover) or "?"
+    local ok,worldHit,localText=pcall(worldReading,own,hover)
+    if not ok then worldHit="?";localText=nil end
+    local s={place=safeRead(focusReading) or "?",mouse=tag("mouseover"),
+        same=same,highlight=flag(safeRead(UnitHasMouseoverHighlight,"player")),
+        tip=safeRead(visibleTip) or "?",world=worldHit}
+    local line="focus="..s.place.." mouse="..s.mouse.." sameGUID="..same
+        .." playerHighlight="..s.highlight.." tip="..s.tip.." worldCursor="..s.world
+        .." target="..tag("target").." camera="..flag(safeRead(IsMouselooking))
+    -- Names are shown on the local panel only, never on the recorded line.
+    if capture.mouseView then
+        s.name=safeRead(UnitName,"mouseover")
+        s.title=localText
+    end
+    return line,s
+end
+local words={
+    none=L("Keine","None"),self=L("Du","You"),enemy=L("Feind","Enemy"),
+    friendly=L("Freundlich","Friendly"),group=L("Gruppe","Group"),other=L("Sonstiges","Other"),
+    unavailable=L("Nicht verfügbar","Unavailable"),unit=L("Einheit","Unit"),
+    corpse=L("Leichnam","Corpse"),object=L("Objekt","Object"),world=L("Welt","World"),
+    portrait=L("Porträt","Portrait"),["own-plate"]=L("Eigene Namensplakette","Your nameplate"),
+    ["mouse-plate"]=L("Namensplakette","Nameplate"),mouseover="Mouseover",
+    ["0"]=L("Nein","No"),["1"]=L("Ja","Yes")
+}
+local function describe(v)
+    return (v:gsub("[%w%-]+",words):gsub(":"," · "):gsub(",",", "))
+end
+local function named(v,name)
+    local text=describe(v)
+    if type(name)=="string" and name~="" and not name:find("[|%c]") then text=text.." · "..name end
+    return text
+end
+local function makeProbe()
+    local f=CreateFrame("Frame",nil,UIParent)
+    f:SetPoint("TOP",UIParent,"TOP",0,-36);f:SetSize(428,180)
+    f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
+    U.label(f,L("EasyCast   ·   Mausdiagnose","EasyCast   ·   Cursor inspector"),15,12,315,U.gold)
+    f.timer=U.small(f,"",333,13,80,U.gold,"RIGHT")
+    U.line(f,14,33,400,1,U.brass)
+    f.values={}
+    for i,k in ipairs({"Mouseover",L("Weltcursor","World cursor"),"Tooltip",L("UI-Fokus","UI focus"),
+        L("Eigene Figur?","Own character?"),L("Eigene Kontur","Self highlight")}) do
+        local y=42+(i-1)*18
+        U.small(f,k,15,y,108,U.quiet)
+        f.values[i]=U.label(f,"",126,y-1,286)
+    end
+    U.line(f,14,151,400,1,U.brass)
+    U.small(f,L("/ec mark  ·  Markierung         /ec report  ·  Beenden","/ec mark  ·  Add marker         /ec report  ·  Finish"),15,160,397,U.gold)
+    f:Hide()
+    return f
+end
+local function drawProbe(s)
+    if not probe or not capture.mouseView then return end
+    local texts=s and {named(s.mouse,s.name),named(s.world,s.title),describe(s.tip),describe(s.place),
+        describe(s.same),describe(s.highlight)} or {}
+    for i,v in ipairs(probe.values) do
+        v:SetText(texts[i] or "?")
+        local color=U.ivory
+        if s and i==1 then
+            if s.mouse=="enemy" then color=U.red
+            elseif s.mouse=="none" then color=U.quiet
+            elseif s.mouse=="friendly" or s.mouse=="self" or s.mouse=="group" then color=U.green end
+        end
+        v:SetTextColor(unpack(color))
+    end
+    probe.timer:SetText(math.max(0,math.ceil(60-(clock()-capture.start))).." s")
 end
 local function reportState(force)
-    local ok,state=pcall(snapshot)
-    if not ok then state="state unavailable" end
+    if capture.reading then return end
+    capture.reading=true
+    local ok,state,reading=pcall(snapshot)
+    capture.reading=nil
+    if not ok then state="state unavailable";reading=nil end
     if force or capture.state~=state then
         capture.state=state
         record(state)
     end
+    if capture.mouseView then drawProbe(reading) end
 end
 local function sampleButtons()
     for i=3,5 do
@@ -454,6 +572,7 @@ local function debugClick(event,button)
 end
 local function stopDebug(reason)
     if not observing then return end
+    if probe then probe:Hide() end
     record("STOP "..reason)
     observing=false
     observer:UnregisterAllEvents()
@@ -471,7 +590,7 @@ local function debugEvent(_,event,unit,a,b,c)
     if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
         if not pcall(debugClick,event,unit) then record(event.." · ?",true) end
         reportState(true)
-    elseif event=="UPDATE_MOUSEOVER_UNIT" then
+    elseif event=="UPDATE_MOUSEOVER_UNIT" or event=="WORLD_CURSOR_TOOLTIP_UPDATE" then
         reportState(false)
     elseif event=="MODIFIER_STATE_CHANGED" then
         record("MOD "..prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()))
@@ -494,14 +613,15 @@ local function debugEvent(_,event,unit,a,b,c)
         record(event:sub(16).." · "..num(id)..recipient,true)
     end
 end
-local function debugToggle(silent)
+local function debugToggle(silent,mouseView)
     if observing then stopDebug("manual");return end
     if reportFrame then reportFrame:Hide() end
     if menu then menu:Hide() end
     lastSelf=nil
     quiet=silent
+    if mouseView then probe=probe or makeProbe();probe:Show() end
     local ok,header=pcall(setupLog)
-    capture={lines={},start=clock(),dropped=0,down={},up={},held={},header=ok and header or ("EasyCast "..version.." · settings unavailable")}
+    capture={mouseView=mouseView,marks=0,lines={},start=clock(),dropped=0,down={},up={},held={},header=ok and header or ("EasyCast "..version.." · settings unavailable")}
     observing=true
     U.say(version.." · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 60 s · /ec report","Recording 60 s · /ec report"))
     local elapsed,dtState=0,0
@@ -513,7 +633,7 @@ local function debugToggle(silent)
         if elapsed>=60 then stopDebug("timeout") end
     end)
     observer:SetScript("OnEvent",debugEvent)
-    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","GLOBAL_MOUSE_UP","MODIFIER_STATE_CHANGED","UPDATE_MOUSEOVER_UNIT",
+    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","GLOBAL_MOUSE_UP","MODIFIER_STATE_CHANGED","UPDATE_MOUSEOVER_UNIT","WORLD_CURSOR_TOOLTIP_UPDATE",
         "ADDON_ACTION_BLOCKED","ADDON_ACTION_FORBIDDEN","UNIT_SPELLCAST_SENT","UNIT_SPELLCAST_START",
         "UNIT_SPELLCAST_SUCCEEDED","UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_FAILED_QUIET",
         "UNIT_SPELLCAST_INTERRUPTED","UI_ERROR_MESSAGE","PLAYER_LOGOUT"}) do
@@ -783,7 +903,24 @@ U.login(function()
     end)
     U.mini(db,"EasyCast",icon,3.54,open,L("Zauberbelegung","Spell bindings"))
     U.commands("EASYCASTFOREVER","ec",function(msg)
-        if msg=="debug" then debugToggle(false)
+        if msg=="mouse" then
+            if observing and not capture.mouseView then
+                probe=probe or makeProbe();probe:Show()
+                capture.mouseView=true
+                reportState(true)
+            else debugToggle(true,true) end
+        elseif msg=="mark" then
+            if not observing then return U.say(L("Zuerst /ec mouse starten.","Start /ec mouse first.")) end
+            capture.marks=capture.marks+1
+            local x,y=GetCursorPosition()
+            local pos=""
+            if not U.private(x) and not U.private(y) and type(x)=="number" and type(y)=="number" then
+                pos=string.format(" xy=%.0f,%.0f",x,y)
+            end
+            record("MARK "..capture.marks..pos)
+            reportState(true)
+            U.say(L("Markierung ","Marker ")..capture.marks)
+        elseif msg=="debug" then debugToggle(false)
         elseif msg=="trace" or msg=="record on" then
             if not observing then debugToggle(true) end
         elseif msg=="trace stop" or msg=="record off" then stopDebug("manual")
@@ -791,5 +928,5 @@ U.login(function()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
-    U.say(version.." · /ec    /ec debug    /ec report")
+    U.say(version.." · /ec    /ec mouse    /ec debug    /ec report")
 end)
