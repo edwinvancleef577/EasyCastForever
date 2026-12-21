@@ -73,20 +73,24 @@ local function resolved(v)
     return id
 end
 
--- Separate secure buttons: the self-cast button has only player spells.
--- Passing a physical button without a valid matching release does nothing.
+-- WoW can consume a modifier while resolving a CLICK binding. Give each
+-- combination its own destination; the secure action must not read the
+-- modifier again to choose a spell. Portraits use the native modifier path.
 local selfButton
+local worldButtons={}
+-- Track releases independently of the CLICK callback. State drivers run
+-- on a frame update: never use a stale state to select a different spell.
+local heldDriver="[mod:alt,mod:ctrl,mod:shift] alt-ctrl-shift-; [mod:alt,mod:ctrl] alt-ctrl-; [mod:alt,mod:shift] alt-shift-; [mod:ctrl,mod:shift] ctrl-shift-; [mod:alt] alt-; [mod:ctrl] ctrl-; [mod:shift] shift-; none"
 local worldGuard=[[
     if button~="MiddleButton" and button~="Button4" and button~="Button5" then return false end
     local key="ecpress-"..button
-    local mod=(IsAltKeyDown() and "alt-" or "")..(IsControlKeyDown() and "ctrl-" or "")..(IsShiftKeyDown() and "shift-" or "")
-    local reserved=self:GetAttribute("ecself")
+    local mod=self:GetAttribute("ecmod")
+    local held=self:GetAttribute("ec-held")
     local side,why
+    if not mod then return false end
     if self:GetAttribute("unit")=="player" then
-        if mod=="" or mod~=reserved then why="modifier"
-        elseif UnitIsDead("player") or UnitIsGhost("player") then why="dead"
+        if UnitIsDead("player") or UnitIsGhost("player") then why="dead"
         else side="self" end
-    elseif mod==reserved then why="reserved"
     elseif not UnitExists("mouseover") then why="no-unit"
     elseif PlayerCanAttack("mouseover") then side="harm"
     elseif PlayerCanAssist("mouseover") and
@@ -96,14 +100,18 @@ local worldGuard=[[
     local action=side and mod..side
     local index=button=="MiddleButton" and "3" or button=="Button4" and "4" or "5"
     local route=side and side..index
-    local spell=route and self:GetAttribute(mod.."spell-"..route)
+    local spell=route and self:GetAttribute("*spell-"..route)
     if down then
         self:SetAttribute(key,action)
+        self:SetAttribute(key.."-held",held==mod)
         self:CallMethod("ReportInput","DOWN",button,mod,side or why,spell)
         return false
     end
     local start=self:GetAttribute(key)
+    local tracked=self:GetAttribute(key.."-held")
     self:SetAttribute(key,nil)
+    self:SetAttribute(key.."-held",nil)
+    if tracked and held and held~=mod then why="modifier-changed" end
     if why or not start or action~=start or not spell then
         self:CallMethod("ReportInput","CANCEL",button,mod,why or (not start and "no-start") or (action~=start and "changed") or "unbound",spell)
         return false
@@ -113,35 +121,36 @@ local worldGuard=[[
 ]]
 local worldOK=false
 local function worldKey(i) return i>=4 or (i==3 and db.middle) end
-local function assign(b,prefix,i)
-    local p=prefix:lower()
-    for _,pair in ipairs({{"friendly","help"},{"hostile","harm"}}) do
-        local id=resolved(db.bindings[pair[1]][prefix..buttons[i]])
-        local virtual=pair[2]..i
-        b:SetAttribute(p.."type-"..virtual,id and "spell" or nil)
-        b:SetAttribute(p.."spell-"..virtual,id)
-        if pair[1]=="friendly" and i>=3 and p~="" then
-            selfButton:SetAttribute(p.."type-self"..i,id and "spell" or nil)
-            selfButton:SetAttribute(p.."spell-self"..i,id)
-        end
-    end
+local function setAction(b,route,id)
+    b:SetAttribute("*type-"..route,id and "spell" or nil)
+    b:SetAttribute("*spell-"..route,id)
+end
+local function assign(p,i)
+    local k=p..buttons[i]
+    local friendly=resolved(db.bindings.friendly[k])
+    setAction(worldButtons[p],"help"..i,friendly)
+    setAction(worldButtons[p],"harm"..i,resolved(db.bindings.hostile[k]))
 end
 local function worldBinding(p,i)
     if not (worldOK and db.world and worldKey(i)) then return end
     local k=p..buttons[i]
     if selfMode(p) then
         if db.bindings.friendly[k] then return selfButton end
-    elseif db.bindings.friendly[k] or db.bindings.hostile[k] then return world end
+    elseif db.bindings.friendly[k] or db.bindings.hostile[k] then return worldButtons[p] end
 end
 local function syncWorld()
     if not worldOK then return end
     ClearOverrideBindings(world)
-    for _,b in ipairs({world,selfButton}) do
-        b:SetAttribute("ecself",db.selfModifier:lower())
-        for i=3,5 do b:SetAttribute("ecpress-"..buttons[i],nil) end
+    local own=db.selfModifier
+    selfButton:SetAttribute("ecmod",own~="none" and own:lower() or nil)
+    for i=3,5 do
+        selfButton:SetAttribute("ecpress-"..buttons[i],nil)
+        local id=own~="none" and worldButtons[own]:GetAttribute("*spell-help"..i) or nil
+        setAction(selfButton,"self"..i,id)
     end
     for _,p in ipairs(mods) do
         for i=3,5 do
+            worldButtons[p]:SetAttribute("ecpress-"..buttons[i],nil)
             local dest=worldBinding(p,i)
             if dest then SetOverrideBindingClick(world,false,p.."BUTTON"..i,dest:GetName(),buttons[i]) end
         end
@@ -256,7 +265,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.2.6"
+local version="0.2.7"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -288,20 +297,19 @@ local function bindingState(p,i)
     if not action then action=safeRead(C_KeyBindings and C_KeyBindings.GetBindingByKey,key) end
     if action==nil then return "?" end
     if action=="" then return "free" end
-    if action=="CLICK "..world:GetName()..":"..buttons[i] then return "EC-world" end
+    if action=="CLICK "..worldButtons[p]:GetName()..":"..buttons[i] then return "EC-world" end
     if action=="CLICK "..selfButton:GetName()..":"..buttons[i] then return "EC-self" end
     return "other"
 end
 local function bindingLine(p,i)
     local k=p..buttons[i]
-    local stem=p:lower().."spell-"
-    local friendly=world:GetAttribute(stem.."help"..i)
-    local hostile=world:GetAttribute(stem.."harm"..i)
-    local own=selfButton:GetAttribute(stem.."self"..i)
+    local friendly=worldButtons[p]:GetAttribute("*spell-help"..i)
+    local hostile=worldButtons[p]:GetAttribute("*spell-harm"..i)
+    local own=selfButton:GetAttribute("*spell-self"..i)
     local want=worldBinding(p,i)
     return k.."  help="..num(friendly).." harm="..num(hostile)
         .." self="..(selfMode(p) and num(own) or "off")
-        .." want="..(want==world and "EC-world" or want==selfButton and "EC-self" or "-").." active="..bindingState(p,i)
+        .." want="..(want==worldButtons[p] and "EC-world" or want==selfButton and "EC-self" or "-").." active="..bindingState(p,i)
 end
 local function setupLog()
     local meta=C_AddOns and C_AddOns.GetAddOnMetadata or GetAddOnMetadata
@@ -433,7 +441,8 @@ local function debugClick(event,button)
     end
     if not status then
         local route=b and b:GetAttribute(p:lower()..kind.."button"..i) or (not b and kind..i)
-        local id=route and (b or (kind=="self" and selfButton or world)):GetAttribute(p:lower().."spell-"..route)
+        local source=b or (kind=="self" and selfButton or worldButtons[p])
+        local id=route and source:GetAttribute((b and p:lower() or "*").."spell-"..route)
         status=not U.private(id) and type(id)=="number" and kind.." "..id or L("Unbelegt","Unbound")
     end
     local trace=""
@@ -559,7 +568,7 @@ local function change(group,p,i,v,restore)
     if restore then undo=nil else undo={group=group,p=p,i=i,old=old} end
     db.bindings[group][k]=v
     syncPortraits()
-    assign(world,p,i)
+    assign(p,i)
     if i>=3 then syncWorld() end
     notice:SetText((restore and L("Wiederhergestellt","Restored") or (v and L("Gespeichert","Saved") or L("Entfernt","Removed"))).."  ·  "..(group=="friendly" and L("Freundlich","Friendly") or L("Feindlich","Hostile")).."  ·  "..labels[i].."  ·  "..pretty(p))
     paint()
@@ -716,23 +725,32 @@ U.login(function()
         b:RegisterForClicks("AnyDown","AnyUp")
         function b:ReportInput(phase,button,mod,choice,id)
             if not observing then return end
-            record("EC · "..button.." · "..choice.."  "..phase.." mod="..(mod=="" and "none" or mod)
+            record("EC · "..button.." · "..choice.."  "..phase.." binding="..mod.." held="..(self:GetAttribute("ec-held") or "?")
                 .." unit="..unit.." spell="..num(id),phase~="DOWN")
         end
         return b
     end
-    world=makeSecure("EasyCastForeverMouseover","mouseover")
-    selfButton=makeSecure("EasyCastForeverSelf","player")
-    if SetOverrideBindingClick and ClearOverrideBindings and SecureHandlerWrapScript
-        and UnitPlayerOrPetInParty and UnitPlayerOrPetInRaid then
-        worldOK=pcall(SecureHandlerWrapScript,world,"OnClick",world,worldGuard)
-            and pcall(SecureHandlerWrapScript,selfButton,"OnClick",selfButton,worldGuard)
+    local function prepare(b)
+        if RegisterAttributeDriver then pcall(RegisterAttributeDriver,b,"ec-held",heldDriver) end
+        return pcall(SecureHandlerWrapScript,b,"OnClick",b,worldGuard)
     end
+    worldOK=SetOverrideBindingClick and ClearOverrideBindings and SecureHandlerWrapScript
+        and UnitPlayerOrPetInParty and UnitPlayerOrPetInRaid and true or false
+    for index,p in ipairs(mods) do
+        local suffix=index==1 and "" or tostring(index)
+        local b=makeSecure("EasyCastForeverMouseover"..suffix,"mouseover")
+        b:SetAttribute("ecmod",p=="" and "none" or p:lower())
+        worldButtons[p]=b
+        if worldOK then worldOK=prepare(b) end
+    end
+    world=worldButtons[""]
+    selfButton=makeSecure("EasyCastForeverSelf","player")
+    if worldOK then worldOK=prepare(selfButton) end
     if not worldOK then db.world=false end
     local function refreshSpells()
         pcall(readBook)
         for _,p in ipairs(mods) do
-            for i=1,5 do assign(world,p,i) end
+            for i=1,5 do assign(p,i) end
         end
         if menu then paint() end
     end
