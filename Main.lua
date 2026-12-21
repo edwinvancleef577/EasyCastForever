@@ -8,24 +8,114 @@ local rows,keys,hints={},{},{}
 local icon=U.media.."Icon"
 local mi=1
 local function key(i) return mods[mi]..buttons[i] end
+-- Keep the dropped ID as the stable, language-independent choice. Never
+-- guess a rank from the numeric ID or from a name-only spell lookup.
+local ranks,rankByID,upgrades={},{},{}
+local function rankNumber(text)
+    return type(text)=="string" and tonumber(text:match("%d+")) or nil
+end
+local function readBook()
+    local book=C_SpellBook
+    if not (book and book.GetNumSpellBookSkillLines and book.GetSpellBookSkillLineInfo
+        and book.GetSpellBookItemInfo and Enum and Enum.SpellBookSpellBank) then return end
+    local bank=Enum.SpellBookSpellBank.Player
+    local byName,byID,low,top={},{},{},{}
+    for t=1,book.GetNumSpellBookSkillLines() do
+        local tab=book.GetSpellBookSkillLineInfo(t)
+        if tab and (not tab.offSpecID or tab.offSpecID==0) then
+            for slot=tab.itemIndexOffset+1,tab.itemIndexOffset+tab.numSpellBookItems do
+                local info=book.GetSpellBookItemInfo(slot,bank)
+                if info and info.spellID and info.spellID>0 and not info.isPassive and not info.isOffSpec
+                    and info.name and info.name~="" and (not Enum.SpellBookItemType or info.itemType==Enum.SpellBookItemType.Spell)
+                    and (not book.IsSpellKnown or book.IsSpellKnown(info.spellID,bank)) then
+                    if book.IsSpellBookItemLowRank then
+                        if book.IsSpellBookItemLowRank(slot,bank) then
+                            low[info.spellID]=info.name
+                        elseif top[info.name]==nil then
+                            top[info.name]=info.spellID
+                        elseif top[info.name]~=info.spellID then
+                            top[info.name]=false
+                        end
+                    end
+                    local rank=rankNumber(info.subName)
+                    if rank then
+                        byID[info.spellID]=rank
+                        local old=byName[info.name]
+                        if not old or old.rank<rank then byName[info.name]={rank=rank,id=info.spellID} end
+                    end
+                end
+            end
+        end
+    end
+    local higher={}
+    for id,name in pairs(low) do higher[id]=top[name] or nil end
+    ranks,rankByID,upgrades=byName,byID,higher
+end
+local function resolved(v)
+    if not v then return end
+    local id=v.spellID
+    if v.fixed then return id end
+    if upgrades[id] then return upgrades[id] end
+    if not next(ranks) then return id end
+    local name=U.spell(id)
+    local best=ranks[name]
+    if best then
+        local rank=rankByID[id]
+        if not rank and C_Spell and C_Spell.GetSpellSubtext then rank=rankNumber(C_Spell.GetSpellSubtext(id)) end
+        if rank and best.rank>rank then return best.id end
+    end
+    return id
+end
+
+-- Only a secure click can authorize the world action. There is deliberately
+-- no action on the physical button if the wrapper is missing or fails.
+local worldGuard=[[
+    if button~="MiddleButton" and button~="Button4" and button~="Button5" then return false end
+    local key="ecpress-"..button
+    local side
+    if UnitExists("mouseover") then
+        if PlayerCanAttack("mouseover") then
+            side="harm"
+        elseif PlayerCanAssist("mouseover") and
+            (UnitPlayerOrPetInParty("mouseover") or UnitPlayerOrPetInRaid("mouseover")) then
+            side="help"
+        end
+    end
+    local mod=(IsAltKeyDown() and "alt-" or "")..(IsControlKeyDown() and "ctrl-" or "")..(IsShiftKeyDown() and "shift-" or "")
+    local action=side and mod..side
+    if down then
+        self:SetAttribute(key,action)
+        return false
+    end
+    local start=self:GetAttribute(key)
+    self:SetAttribute(key,nil)
+    if not start or action~=start then
+        self:CallMethod("ReportRelease",button,"cancel")
+        return false
+    end
+    self:CallMethod("ReportRelease",button,side)
+    return side..(button=="MiddleButton" and "3" or button=="Button4" and "4" or "5")
+]]
+local worldOK=false
+local function worldKey(i) return i>=4 or (i==3 and db.middle) end
 local function assign(b,prefix,i)
     local p=prefix:lower()
     for _,pair in ipairs({{"friendly","help"},{"hostile","harm"}}) do
-        local v=db.bindings[pair[1]][prefix..buttons[i]]
+        local id=resolved(db.bindings[pair[1]][prefix..buttons[i]])
         local virtual=pair[2]..i
-        b:SetAttribute(p..pair[2].."button"..i,v and virtual or nil)
-        b:SetAttribute(p.."type-"..virtual,v and "spell" or nil)
-        b:SetAttribute(p.."spell-"..virtual,v and v.spellID or nil)
+        b:SetAttribute(p.."type-"..virtual,id and "spell" or nil)
+        b:SetAttribute(p.."spell-"..virtual,id)
     end
 end
 local function syncWorld()
-    if not ClearOverrideBindings or not SetOverrideBindingClick then return end
+    if not worldOK then return end
     ClearOverrideBindings(world)
+    for i=3,5 do world:SetAttribute("ecpress-"..buttons[i],nil) end
     if not db.world then return end
     for _,prefix in ipairs(mods) do
-        for i=4,5 do
+        for i=3,5 do
             local k=prefix..buttons[i]
-            if db.bindings.friendly[k] or db.bindings.hostile[k] then
+            if worldKey(i) and (db.bindings.friendly[k] or db.bindings.hostile[k]) then
                 SetOverrideBindingClick(world,false,prefix.."BUTTON"..i,world:GetName(),buttons[i])
             end
         end
@@ -55,15 +145,16 @@ local function syncPortrait(b)
             for _,kind in ipairs({"help","harm"}) do
                 local group=kind=="help" and "friendly" or "hostile"
                 local v=not db.portraitsOff and db.bindings[group][mod..button]
+                local id=v and resolved(v)
                 local key=p..kind.."button"..i
                 local route="ecf"..kind..i
                 local attr=p.."spell-"..route
                 local action=p.."type-"..route
                 local current=b:GetAttribute(key)
                 if owned[key] and current~=route then owned[key]=nil end
-                if v and v.spellID then
+                if id then
                     if owned[key] or (current==nil and b:GetAttribute(p,kind.."button",tostring(i))==nil) then
-                        if b:GetAttribute(attr)~=v.spellID then b:SetAttribute(attr,v.spellID) end
+                        if b:GetAttribute(attr)~=id then b:SetAttribute(attr,id) end
                         if not owned[key] then
                             b:SetAttribute(action,"spell")
                             b:SetAttribute(key,route)
@@ -100,6 +191,53 @@ local function mousePortrait()
     if GetMouseFoci then b=GetMouseFoci()[1] elseif GetMouseFocus then b=GetMouseFocus() end
     if b and portraits[b] and not (b.IsForbidden and b:IsForbidden()) then return b end
 end
+local function nativeAction(button)
+    if not (C_ClickBindings and C_ClickBindings.GetBindingType and MakeModifiers and Enum and Enum.ClickBindingType) then return end
+    local typ=C_ClickBindings.GetBindingType(button,MakeModifiers())
+    local t=Enum.ClickBindingType
+    if typ==t.Spell or typ==t.Macro or typ==t.PetAction then return "WoW" end
+    if typ==t.None and (button=="LeftButton" or button=="RightButton") then return "WoW: None" end
+    if typ==t.Interaction and C_ClickBindings.GetEffectiveInteractionButton(button,MakeModifiers())~=button then return "WoW: remap" end
+end
+local function disposition(u,isWorld)
+    if not UnitExists(u) then return end
+    if UnitCanAttack("player",u) then return "hostile","harm" end
+    if UnitCanAssist("player",u) then
+        if isWorld and not (UnitPlayerOrPetInParty(u) or UnitPlayerOrPetInRaid(u)) then return nil,"group" end
+        return "friendly","help"
+    end
+end
+local function debugClick(event,button)
+    if U.private(button) then return end
+    local i
+    for index,name in ipairs(buttons) do if name==button then i=index end end
+    if not i then return end
+    local b=mousePortrait()
+    local u=b and b:GetAttribute("unit") or "mouseover"
+    if U.private(u) or type(u)~="string" then return end
+    local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
+    local group,kind=disposition(u,not b)
+    local status
+    if b then
+        status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button)
+    elseif i<3 then status=L("Nur Porträt","Portrait only")
+    elseif not db.world or not worldKey(i) then status=L("Welt aus","World off")
+    elseif GetBindingAction and (db.bindings.friendly[p..button] or db.bindings.hostile[p..button]) then
+        local active=GetBindingAction(p.."BUTTON"..i,true)
+        if not U.private(active) and active~="CLICK "..world:GetName()..":"..button then
+            status=L("Andere Bindung","Other binding")
+        end
+    end
+    if not status and not group then
+        status=kind=="group" and L("Nicht in Gruppe","Outside group") or L("Kein Ziel","No unit")
+    end
+    if not status then
+        local route=b and b:GetAttribute(p:lower()..kind.."button"..i) or (not b and kind..i)
+        local id=route and (b or world):GetAttribute(p:lower().."spell-"..route)
+        status=not U.private(id) and type(id)=="number" and kind.." "..id or L("Unbelegt","Unbound")
+    end
+    U.say((event=="GLOBAL_MOUSE_DOWN" and "DOWN" or "UP").." · "..u.." · "..p..button.." · "..status)
+end
 local observer=CreateFrame("Frame")
 local observing=false
 local function debugToggle()
@@ -116,36 +254,24 @@ local function debugToggle()
     for b in pairs(portraits) do
         if b:IsVisible() then count=count+1 end
     end
-    U.say(L("Diagnose 30 s · sichtbare Porträts: ","Diagnostics 30 s · visible portraits: ")..count)
+    U.say("0.2.4 · "..mode.text:GetText().." · "..L("Diagnose 30 s · sichtbare Porträts: ","Diagnostics 30 s · visible portraits: ")..count)
     local elapsed=0
     observer:SetScript("OnUpdate",function(_,dt)
         elapsed=elapsed+dt
         if elapsed>=30 then debugToggle() end
     end)
     observer:SetScript("OnEvent",function(_,event,unit,guid,id)
-        if event=="GLOBAL_MOUSE_DOWN" then
-            local b=mousePortrait()
-            if U.private(unit) then return end
-            local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
-            local u=b and b:GetAttribute("unit") or "mouseover"
-            if U.private(u) or type(u)~="string" then return end
-            local from=b and L("Porträt","Portrait") or L("Außerhalb","Outside")
-            local i
-            for index,name in ipairs(buttons) do if name==unit then i=index end end
-            if not i then return end
-            local source=b or (db.world and i>=4 and world)
-            local target=UnitCanAttack("player",u) and "harm" or (UnitCanAssist("player",u) and "help")
-            local route=source and target and source:GetAttribute(p:lower()..target.."button"..i)
-            if U.private(route) or type(route)~="string" then route=nil end
-            local spell=route and source:GetAttribute(p:lower().."spell-"..route)
-            U.say(from.." · "..u.." · "..p..unit.." · "..(not U.private(spell) and type(spell)=="number" and tostring(spell) or "–"))
+        if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
+            if not pcall(debugClick,event,unit) then U.say(event.." · ?") end
+        elseif event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN" then
+            if not U.private(unit) and unit=="EasyCastForever" then U.say(event) end
         elseif event=="UI_ERROR_MESSAGE" then
             if not U.private(unit) and type(unit)=="number" then U.say("UI: "..unit) end
         elseif not U.private(unit) and unit=="player" then
             U.say(event:sub(16).." · "..(not U.private(id) and type(id)=="number" and id or "–"))
         end
     end)
-    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","UNIT_SPELLCAST_START","UNIT_SPELLCAST_SUCCEEDED",
+    for _,event in ipairs({"GLOBAL_MOUSE_DOWN","GLOBAL_MOUSE_UP","ADDON_ACTION_BLOCKED","ADDON_ACTION_FORBIDDEN","UNIT_SPELLCAST_START","UNIT_SPELLCAST_SUCCEEDED",
         "UNIT_SPELLCAST_FAILED","UNIT_SPELLCAST_INTERRUPTED","UI_ERROR_MESSAGE"}) do
         local ok,accepted=pcall(observer.RegisterEvent,observer,event)
         if not ok or accepted==false then U.say(event.." –") end
@@ -156,7 +282,12 @@ local function paint()
     for _,r in ipairs(rows) do
         local v=db.bindings[r.group][key(r.index)]
         local n,tex
-        if v then n,tex=U.spell(v.spellID);count=count+1 end
+        local id=resolved(v)
+        if id then
+            n,tex=U.spell(id);count=count+1
+            if n and rankByID[id] then n=n.." ("..rankByID[id]..")" end
+        end
+        r.lock:SetShown(v and v.fixed or false)
         r.icon:SetTexture(tex or (v and 134400))
         r.icon:SetShown(v~=nil);r.plus:SetShown(not v)
         r.nameText:SetText(v and (n or v.value or ("ID "..v.spellID)) or L("Zauber ablegen","Drop spell"))
@@ -165,7 +296,7 @@ local function paint()
             if r.nameText:IsTruncated() then r.nameText:SetFontObject(GameFontHighlightSmall) end
         end
         r.nameText:SetTextColor(unpack(v and U.ivory or U.quiet))
-        r.entry=v and {type="spell",id=v.spellID} or nil
+        r.entry=v and {type="spell",id=id} or nil
         U.color(r.inside,v and (r.group=="friendly" and {.094,.157,.117} or {.183,.111,.094}) or {.111,.111,.098})
         U.color(r.edge,v and (r.group=="friendly" and {.29,.49,.32} or {.55,.30,.23}) or {.265,.24,.18})
     end
@@ -174,7 +305,8 @@ local function paint()
         U.active(b,(b.mod=="" and mi==1) or (b.mod~="" and mods[mi]:find(b.mod,1,true)~=nil))
     end
     U.active(mode,db.world);U.active(togglePortraits,not db.portraitsOff);U.active(toggleTips,not db.hideTips)
-    mode.text:SetText(db.world and L("Welt 4/5: An","World 4/5: On") or L("Welt 4/5: Aus","World 4/5: Off"))
+    mode.text:SetText(not db.world and L("Welt 3–5: Aus","World 3–5: Off")
+        or db.middle and L("Welt 3–5: An","World 3–5: On") or L("Welt 4/5: An","World 4/5: On"))
     togglePortraits.text:SetText(db.portraitsOff and L("Porträts: Aus","Portraits: Off") or L("Porträts: An","Portraits: On"))
     toggleTips.text:SetText(db.hideTips and L("Hinweise: Aus","Hints: Off") or L("Hinweise: An","Hints: On"))
     revert:SetShown(undo~=nil)
@@ -188,7 +320,7 @@ local function change(group,p,i,v,restore)
     db.bindings[group][k]=v
     syncPortraits()
     assign(world,p,i)
-    if i>=4 then syncWorld() end
+    if i>=3 then syncWorld() end
     notice:SetText((restore and L("Wiederhergestellt","Restored") or (v and L("Gespeichert","Saved") or L("Entfernt","Removed"))).."  ·  "..(group=="friendly" and L("Freundlich","Friendly") or L("Feindlich","Hostile")).."  ·  "..labels[i].."  ·  "..pretty(p))
     paint()
 end
@@ -198,7 +330,7 @@ local function edit(r,clear)
     if not clear then
         local _,id=U.cursor(false)
         if not id then return end
-        v={type="spell",spellID=id,value=U.spell(id)}
+        v={type="spell",spellID=id,value=U.spell(id),fixed=IsShiftKeyDown() or nil}
         ClearCursor()
     end
     GameTooltip:Hide()
@@ -209,6 +341,8 @@ local function bindingCell(group,i,x,y)
     r.index=i;r.group=group
     U.line(r,6,5,30,30,{.055,.052,.04},"BORDER")
     r.icon=U.icon(r,nil,7,6,28,true)
+    r.lock=U.icon(r,"Interface\\Buttons\\LockButton-Locked-Up",24,22,13)
+    r.lock:SetDrawLayer("OVERLAY")
     r.plus=U.label(r,"+",6,11,30,U.brass,"GameFontNormalLarge","CENTER")
     r.nameText=U.label(r,"",42,13,166)
     r:RegisterForClicks("LeftButtonUp","RightButtonUp")
@@ -251,7 +385,7 @@ local function makeMenu()
         U.label(menu,name,49,y+13,71)
         bindingCell("friendly",i,122,y);bindingCell("hostile",i,342,y)
     end
-    U.small(menu,L("Zauber aus dem Buch hier ablegen. Rechtsklick entfernt eine Belegung.","Drop a spell from the spellbook. Right-click a binding to clear it."),16,338,532)
+    U.small(menu,L("Zauber ablegen: höchster Rang · Shift beim Ablegen: Rang fixieren · Rechtsklick: löschen","Drop: highest rank · Shift-drop: lock rank · Right-click: clear"),16,338,532)
     U.line(menu,15,360,532,1,U.brass)
     togglePortraits=U.button(menu,"",15,371,172,26,function()
         if U.lock() then return end
@@ -260,14 +394,14 @@ local function makeMenu()
     toggleTips=U.button(menu,"",195,371,172,26,function() db.hideTips=not db.hideTips;paint() end)
     mode=U.button(menu,"",375,371,172,26,function()
         if U.lock() then return end
-        if not (SetOverrideBindingClick and ClearOverrideBindings) then return U.say(L("Weltklicks sind hier nicht verfügbar.","World bindings are unavailable.")) end
-        db.world=not db.world;syncWorld();paint()
-        notice:SetText(db.world and L("Belegte Seitentasten sind global reserviert.","Bound side buttons are now reserved globally.") or L("Seitentasten wieder freigegeben.","Side buttons released."))
+        if not worldOK then return U.say(L("Weltklicks sind hier nicht verfügbar.","World bindings are unavailable.")) end
+        db.world=not db.world;db.middle=db.world;syncWorld();paint()
+        notice:SetText(db.world and L("Belegte Tasten 3–5 global reserviert.","Bound buttons 3–5 reserved globally.") or L("Tasten 3–5 wieder frei.","Buttons 3–5 released."))
     end)
-    U.tip(mode,L("Weltklicks","World clicks"),L("Reserviert belegte Kombinationen mit Maus 4/5 global, auch ohne passendes Ziel. Wirkt auf die Einheit unter der Maus.","Reserves assigned Mouse 4/5 combinations globally, even without a valid target. Casts on the unit under the cursor."))
+    U.tip(mode,L("Weltklicks","World clicks"),L("Reserviert belegte Tasten 3–5 global. Freundlich: nur Gruppe und Schlachtzug samt Begleitern. Links und rechts nur auf Porträts.","Reserves bound buttons 3–5 globally. Friendly: party and raid members and pets only. Left and right on portraits only."))
     U.tip(togglePortraits,L("Porträts","Portraits"),L("Zaubern auf den WoW-Porträts von Spieler, Ziel, Gruppe und Begleitern.","Cast on WoW's player, target, party and pet frames."))
     U.tip(toggleTips,L("Zauberhinweise","Spell hints"),L("Zeigt beim Überfahren nur die passenden Belegungen für deine aktuell gedrückten Zusatztasten.","Show matching bindings for the modifiers you are holding."))
-    notice=U.small(menu,L("Shift, Strg und Alt lassen sich kombinieren.","Combine Shift, Ctrl and Alt as needed."),16,404,395)
+    notice=U.small(menu,L("Links/Rechts nur auf Porträts · Welt: Mitte, 4 und 5","Left/right on portraits only · World: middle, 4 and 5"),16,404,395)
     revert=U.button(menu,L("Rückgängig","Undo"),428,400,119,21,function()
         if undo then change(undo.group,undo.p,undo.i,undo.old,true) end
     end)
@@ -293,19 +427,16 @@ local function hintsForUnit()
     local hover=b and not db.portraitsOff and b:GetAttribute("unit")
     if (b and db.portraitsOff) or (not hover and not db.world) then hint:Hide();return end
     local u=hover or "mouseover"
-    if not UnitExists(u) then hint:Hide();return end
-    local group
-    if UnitCanAttack("player",u) then group="hostile"
-    elseif UnitCanAssist("player",u) then group="friendly"
-    else hint:Hide();return end
+    local group=disposition(u,not hover)
+    if not group then hint:Hide();return end
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
     local n=0
-    for i=hover and 1 or 4,5 do
+    for i=hover and 1 or (db.middle and 3 or 4),5 do
         local v=db.bindings[group][p..buttons[i]]
         local route=hover and portraits[b][p:lower()..(group=="friendly" and "help" or "harm").."button"..i]
-        if v and (not hover or route) then
+        if v and (not hover or (route and not nativeAction(buttons[i]))) then
             n=n+1
-            local c=hints[n];local _,tex=U.spell(v.spellID)
+            local c=hints[n];local _,tex=U.spell(resolved(v))
             c.mouse:SetTexture(glyph(i));c.spell:SetTexture(tex or 134400);c:Show()
         end
     end
@@ -331,26 +462,42 @@ U.login(function()
     world:SetAttribute("unit","mouseover")
     world:SetAttribute("useOnKeyDown",false)
     world:RegisterForClicks("AnyDown","AnyUp")
-    for _,p in ipairs(mods) do
-        for i=1,5 do
-            assign(world,p,i)
-        end
+    function world:ReportRelease(button,side)
+        if observing then U.say("EC · "..button.." · "..side) end
     end
-    if not (SetOverrideBindingClick and ClearOverrideBindings) then db.world=false
-    else syncWorld() end
+    if SetOverrideBindingClick and ClearOverrideBindings and SecureHandlerWrapScript
+        and UnitPlayerOrPetInParty and UnitPlayerOrPetInRaid then
+        worldOK=pcall(SecureHandlerWrapScript,world,"OnClick",world,worldGuard)
+    end
+    if not worldOK then db.world=false end
+    local function refreshSpells()
+        pcall(readBook)
+        for _,p in ipairs(mods) do
+            for i=1,5 do assign(world,p,i) end
+        end
+        if menu then paint() end
+    end
+    refreshSpells()
+    syncWorld()
     makeMenu();makeHints()
     local tick=CreateFrame("Frame")
     syncPortraits()
-    local ht=0
-    for _,event in ipairs({"PLAYER_ENTERING_WORLD","GROUP_ROSTER_UPDATE","UNIT_PET","PLAYER_REGEN_ENABLED","EDIT_MODE_LAYOUTS_UPDATED"}) do
+    local ht,bookDirty=0,false
+    for _,event in ipairs({"SPELLS_CHANGED","SPELL_TEXT_UPDATE","PLAYER_ENTERING_WORLD","GROUP_ROSTER_UPDATE","UNIT_PET","PLAYER_REGEN_ENABLED","EDIT_MODE_LAYOUTS_UPDATED"}) do
         pcall(tick.RegisterEvent,tick,event)
     end
-    tick:SetScript("OnEvent",function() pending=true end)
+    tick:SetScript("OnEvent",function(_,event)
+        if event=="SPELLS_CHANGED" or event=="SPELL_TEXT_UPDATE" or event=="PLAYER_ENTERING_WORLD" then bookDirty=true end
+        pending=true
+    end)
     if hooksecurefunc and CompactPartyFrame_Generate then
         hooksecurefunc("CompactPartyFrame_Generate",function() pending=true end)
     end
     tick:SetScript("OnUpdate",function(_,dt)
-        if pending and not InCombatLockdown() then syncPortraits() end
+        if pending and not InCombatLockdown() then
+            if bookDirty then bookDirty=false;refreshSpells() end
+            syncPortraits()
+        end
         ht=ht+dt
         if ht>=.055 then
             ht=0
@@ -363,5 +510,5 @@ U.login(function()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
-    U.say(L("/ec · Belegung    /ec debug · Diagnose","/ec · Bindings    /ec debug · Diagnostics"))
+    U.say("0.2.4 · "..L("/ec · Belegung    /ec debug · Diagnose","/ec · Bindings    /ec debug · Diagnostics"))
 end)
