@@ -356,7 +356,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.4"
+local version="0.3.5"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -388,6 +388,7 @@ local function bindingState(p,i)
     if not action then action=safeRead(C_KeyBindings and C_KeyBindings.GetBindingByKey,key) end
     if action==nil then return "?" end
     if action=="" then return "free" end
+    if action=="CLICK EasyCastForeverProbeRight:RightButton" then return "EC-probe" end
     if action=="CLICK "..worldButtons[p]:GetName()..":"..buttons[i] then return "EC-world" end
     if action=="CLICK "..selfButton:GetName()..":"..buttons[i] then return "EC-self" end
     return "other"
@@ -832,6 +833,7 @@ local function debugClick(event,button)
                 .." route="..(route=="ecf"..(kind or "")..i and "EC" or "-"))
         end
         status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button,b)
+    elseif capture.trial and capture.trial.armed and i==2 and p=="" then status="PROBE · no spell"
     elseif i<3 and p=="" then status=L("Welt: WoW ohne Zusatz","World: native without modifier")
     elseif i<3 and not worldKey(i,p) then status=L("Welt L/R + Taste aus","World L/R + key off")
     elseif not db.world or not worldKey(i,p) then status=L("Welt aus","World off")
@@ -1183,8 +1185,79 @@ local function primaryHeader(usePad)
     end
     return table.concat(lines,"\n")
 end
+-- Explicit, single-use BUTTON2 delivery test. No action attributes, never
+-- change saved bindings or EC's live bindings. Only arm on the selected mob.
+local trialButton,trialPanel,trialCleanup
+local function releaseTrial()
+    if trialPanel then trialPanel:Hide() end
+    if not trialButton or not trialCleanup then return end
+    if InCombatLockdown() then return end
+    ClearOverrideBindings(trialButton)
+    trialCleanup=false
+end
+local function makeTrial()
+    local b=CreateFrame("Button","EasyCastForeverProbeRight",UIParent,"SecureActionButtonTemplate,SecureHandlerStateTemplate")
+    b:SetSize(1,1);b:SetPoint("TOPLEFT");b:EnableMouse(false)
+    b:RegisterForClicks("AnyDown","AnyUp")
+    b:SetAttribute("_onstate-eccombat",[[
+        if newstate=="yes" then self:ClearBindings() end
+    ]])
+    RegisterStateDriver(b,"eccombat","[combat] yes; no")
+    if b:GetAttribute("state-eccombat")~="no" then return end
+    function b:ReadTrial(down,hostile)
+        local t=observing and capture.trial
+        if not t then return end
+        record("PROBE secure "..(down and "DOWN" or "UP").." hostile="..flag(hostile))
+        if down then t.down=true else t.up=true end
+    end
+    SecureHandlerWrapScript(b,"OnClick",b,[[
+        if not down then self:ClearBindings() end
+        self:CallMethod("ReadTrial",down and true or false,UnitExists("mouseover") and PlayerCanAttack("mouseover"))
+        return false
+    ]])
+    trialButton=b
+    return true
+end
+local function trialReady()
+    local focus=focusReading()
+    return (focus=="none" or focus=="world") and not IsAltKeyDown() and not IsShiftKeyDown() and not IsControlKeyDown()
+        and not safeRead(SpellIsTargeting) and not GetCursorInfo() and not safeRead(IsMouselooking)
+        and UnitExists("target") and UnitExists("mouseover") and not UnitIsDeadOrGhost("target")
+        and UnitCanAttack("player","mouseover") and safeRead(UnitIsUnit,"mouseover","target")
+end
+local function trialTick(t,dt)
+    if InCombatLockdown() then return "combat" end
+    if t.up or t.released then return "click" end
+    if t.age>=15 then return "timeout" end
+    t.age=t.age+dt
+    local ready=trialReady()
+    if t.armed then
+        t.life=t.life+dt
+        if t.life>=4 then return "expired" end
+        if not (t.down or t.pressed) and not ready then return "left" end
+        return
+    end
+    local free=not IsMouseButtonDown("LeftButton") and not IsMouseButtonDown("RightButton")
+    t.hover=ready and free and (t.hover+math.min(dt,.1)) or 0
+    if t.hover<.35 then return end
+    if trialButton:GetAttribute("state-eccombat")~="no" then return "combat-state" end
+    if GetBindingAction("BUTTON2",true)~="TURNORACTION" then return "occupied" end
+    trialCleanup=true
+    SetOverrideBindingClick(trialButton,false,"BUTTON2",trialButton:GetName(),"RightButton")
+    local expected="CLICK "..trialButton:GetName()..":RightButton"
+    if GetBindingAction("BUTTON2",true)~=expected then return "binding-rejected" end
+    t.armed=true
+    record("PROBE armed BUTTON2 verified; no action")
+    trialPanel.step:SetText(L("JETZT einmal rechts auf die Figur klicken.","NOW right-click the model once."))
+end
 local function stopDebug(reason)
     if not observing then return end
+    if capture.trial then
+        local t=capture.trial
+        releaseTrial()
+        record("PROBE armed="..flag(not not t.armed).." secureDown="..flag(not not t.down)
+            .." secureUp="..flag(not not t.up).." restored="..flag(safeRead(GetBindingAction,"BUTTON2",true)=="TURNORACTION"))
+    end
     if enemyPanel then enemyPanel:Hide() end
     if cursorPanel then cursorPanel:Hide() end
     if probe then probe:Hide() end
@@ -1224,6 +1297,13 @@ local function stopDebug(reason)
 end
 local function debugEvent(_,event,unit,a,b,c)
     if event=="PLAYER_LOGOUT" then stopDebug("logout");return end
+    if capture.trial then
+        if event=="PLAYER_REGEN_DISABLED" then stopDebug("combat");return end
+        if event=="PLAYER_TARGET_CHANGED" then stopDebug("target-changed");return end
+        if (event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP") and not U.private(unit) and unit=="RightButton" then
+            if event=="GLOBAL_MOUSE_DOWN" then capture.trial.pressed=true else capture.trial.released=true end
+        end
+    end
     if capture.cursor and event=="CURSOR_CHANGED" then
         capture.cursor.ui=num(a)
         record("CURSOR_CHANGED default="..(U.private(unit) and "?" or flag(unit)).." ui="..num(b).."->"..num(a))
@@ -1308,6 +1388,10 @@ local function debugToggle(silent,mouseView,primary,usePad)
             if elapsed>=guideSeconds then stopDebug("timeout") end
             return
         end
+        if capture.trial then
+            local ok,reason=pcall(trialTick,capture.trial,dt)
+            if not ok or reason then stopDebug(ok and reason or "trial-error");return end
+        end
         if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
         if IsMouseButtonDown then pcall(sampleButtons) end
         if dtState>=0.05 then
@@ -1341,6 +1425,59 @@ local function debugToggle(silent,mouseView,primary,usePad)
         end
     else reportState(true) end
 end
+local function startTrial()
+    if observing then stopDebug("switch") end
+    if U.lock() then return end
+    if not trialPanel then
+        local f=CreateFrame("Frame",nil,UIParent)
+        f:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-32,-96);f:SetSize(406,145)
+        f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
+        U.label(f,L("EasyCast   ·   Ein Rechtsklick ohne Zauber","EasyCast   ·   One right-click without a spell"),13,12,380,U.gold)
+        f.step=U.label(f,"",13,44,380,U.ivory)
+        U.small(f,L("Erst bei JETZT klicken. Nicht ziehen. Kamera kurz belegt.",
+            "Wait for NOW. Do not drag. Camera briefly reserved."),13,70,380)
+        U.small(f,L("Nur rechts, ohne Zusatztaste. Abbruch: /ec report",
+            "Right only, no modifier. Cancel: /ec report"),13,93,380)
+        U.small(f,L("Max. 15 s · danach /ec report","Max 15 s · then /ec report"),13,116,380,U.gold)
+        f:Hide();trialPanel=f
+    end
+    if not (UnitExists("target") and UnitCanAttack("player","target") and not UnitIsDeadOrGhost("target")) then
+        return U.say(L("Lebenden Gegner wählen, dann /ec right.","Select a living enemy, then /ec right."))
+    end
+    debugToggle(true)
+    capture.trial={age=0,life=0,hover=0}
+    record("PROBE one right click; no spell; selected hostile only; outside combat")
+    if not trialButton then
+        local ok,ready=pcall(makeTrial)
+        if not ok or not ready then stopDebug("trial-unavailable");return end
+    end
+    observer:RegisterEvent("PLAYER_REGEN_DISABLED");observer:RegisterEvent("PLAYER_TARGET_CHANGED")
+    trialPanel.step:SetText(L("Auf die gewählte Gegnerfigur zeigen und warten.","Hover the selected enemy model and wait."))
+    trialPanel:Show()
+end
+-- Manual offsets are UI units measured from the pointer. The original
+-- native cursor anchor remains the default until the user chooses a side.
+local corners={"BOTTOMLEFT","BOTTOMRIGHT","TOPLEFT","TOPRIGHT"}
+local function relativeTip(t)
+    local x,y=GetCursorPosition()
+    local scale=UIParent:GetEffectiveScale()
+    local ratio=t:GetEffectiveScale()/scale
+    x,y=x/scale,y/scale
+    local width,height=UIParent:GetWidth(),UIParent:GetHeight()
+    local w,h=t:GetWidth()*ratio,t:GetHeight()*ratio
+    local side=db.tipSide or 1
+    local function edge(pos,gap,size,limit,positive)
+        local a,b=pos+gap,pos-gap-size
+        if not positive then a,b=b,a end
+        if (a<3 or a+size>limit-3) and b>=3 and b+size<=limit-3 then a=b end
+        return math.max(3,math.min(a,limit-size-3))
+    end
+    local left=edge(x,db.tipX,w,width,side==1 or side==3)
+    local bottom=edge(y,db.tipY,h,height,side<=2)
+    if t.SetAnchorType and safeRead(t.GetAnchorType,t)~="ANCHOR_NONE" then t:SetAnchorType("ANCHOR_NONE") end
+    t:ClearAllPoints()
+    t:SetPoint("BOTTOMLEFT",UIParent,"BOTTOMLEFT",left/ratio,bottom/ratio)
+end
 -- Only reposition the default world-unit tooltip. Keep the client's owner,
 -- contents and fade logic. Never claim item, spell or unit-frame tooltips.
 local movedInfo
@@ -1365,6 +1502,7 @@ local function placeWorldTip()
         return
     end
     if not field(info,"fadeOut") then movedInfo=nil;return end
+    if db.tipSide then relativeTip(t);movedInfo=info;return end
     if movedInfo==info and t.GetAnchorType and t:GetAnchorType()=="ANCHOR_CURSOR" then return end
     if t.SetAnchorType then
         t:SetAnchorType("ANCHOR_CURSOR")
@@ -1582,16 +1720,16 @@ local function makeMenu()
     U.small(optionsPage,L("Freundlich: Gruppe und Begleiter. Auf Porträts zählt die angeklickte Einheit.",
         "Friendly: group and pets. Portrait clicks use the clicked unit."),17,225,530)
     heading(L("Tooltips","Tooltips"),251)
-    heading(L("Selbstzauber","Self-cast"),315)
-    foreverStatus=U.small(optionsPage,"",290,345,255,U.ivory)
+    heading(L("Selbstzauber","Self-cast"),341)
+    foreverStatus=U.small(optionsPage,"",290,371,255,U.ivory)
     U.small(optionsPage,L("EasyCast: Taste halten und die freundliche Weltbelegung benutzen.",
-        "EasyCast: hold the modifier and use its Friendly world binding."),17,377,530)
+        "EasyCast: hold the modifier and use its Friendly world binding."),17,397,530)
     U.small(optionsPage,L("Für den Heilcursor: Forever > Optionen > Kampf > Self Cast: None",
-        "For the healing cursor: Forever > Options > Combat > Self Cast: None"),17,415,530,U.gold)
+        "For the healing cursor: Forever > Options > Combat > Self Cast: None"),17,421,530,U.gold)
     U.small(optionsPage,L("Heilzauber per Taste wählen, dann mit dem Zielcursor auf die eigene Figur klicken.",
-        "Press the heal key, then click your character with the targeting cursor."),17,436,530)
+        "Press the heal key, then click your character with the targeting cursor."),17,441,530)
     U.small(optionsPage,L("EasyCast ändert diese Forever-Einstellung nicht.",
-        "EasyCast leaves this Forever setting unchanged."),17,457,530)
+        "EasyCast leaves this Forever setting unchanged."),17,461,530)
     friendlyMode=U.button(optionsPage,"",17,171,256,27,function()
         if U.lock() then return end
         db.selectedFriendly=not db.selectedFriendly;syncWorld();paint()
@@ -1604,6 +1742,36 @@ local function makeMenu()
     end)
     U.tip(tipMode,L("WoW-Tooltip","WoW tooltip"),L("Name, Stufe und weitere WoW-Infos für Einheiten in der Welt am Mauszeiger anzeigen.",
         "Show the normal name, level and other world unit information at the cursor."))
+    local position,xLabel,yLabel
+    local sides={L("Rechts oben","Upper right"),L("Links oben","Upper left"),L("Rechts unten","Lower right"),L("Links unten","Lower left")}
+    local function updatePosition()
+        position.text:SetText(sides[db.tipSide] or L("Automatisch","Automatic"))
+        xLabel:SetText("X: "..db.tipX);yLabel:SetText("Y: "..db.tipY)
+    end
+    local function adjust(k,d)
+        db.cursorTip=true
+        db.tipSide=db.tipSide or 1
+        db[k]=math.max(0,math.min(240,db[k]+d))
+        updatePosition();paint()
+    end
+    position=U.button(optionsPage,"",17,306,145,25,function()
+        db.cursorTip=true
+        db.tipSide=((db.tipSide or 0)%#sides)+1
+        updatePosition();paint()
+    end)
+    U.tip(position,L("Position am Mauszeiger","Cursor position"),
+        L("Klick: Ecke wechseln. X/Y: Abstand zur Maus. Am Bildschirmrand wechselt die Seite automatisch.",
+          "Click to cycle corners. X/Y: distance from the pointer. Flips at screen edges."))
+    local function axis(x,k)
+        U.button(optionsPage,"–",x,306,26,25,function() adjust(k,-4) end)
+        U.button(optionsPage,"+",x+88,306,26,25,function() adjust(k,4) end)
+        return U.small(optionsPage,"",x+26,312,62,U.ivory,"CENTER")
+    end
+    xLabel=axis(174,"tipX");yLabel=axis(299,"tipY")
+    U.button(optionsPage,L("Zurücksetzen","Reset position"),425,306,120,25,function()
+        db.tipSide=nil;db.tipX=16;db.tipY=20;updatePosition()
+    end)
+    updatePosition()
     togglePortraits=U.button(optionsPage,"",289,72,256,27,function()
         if U.lock() then return end
         db.portraitsOff=not db.portraitsOff;syncPortraits();paint()
@@ -1637,7 +1805,7 @@ local function makeMenu()
     U.tip(enemyMode,L("Feindliche Weltzauber","Hostile world spells"),
         L("Direkt: Gegner unter der Maus. Auswahl: Bei feindlichem Mausziel immer den ausgewählten Gegner treffen, auch wenn ein anderer unter der Maus steht.",
           "Direct: enemy under your pointer. Target: while hovering an enemy, always cast on the selected enemy, even when hovering another."))
-    selfMenu=U.dropdown(optionsPage,17,338,256,selfLabels,function(index)
+    selfMenu=U.dropdown(optionsPage,17,364,256,selfLabels,function(index)
         if U.lock() then return end
         db.selfModifier=selfKeys[index]
         if index~=1 then mi=index end
@@ -1797,6 +1965,9 @@ U.login(function()
     db=U.profile()
     if db.selectedFriendly==nil then db.selectedFriendly=false end
     if db.cursorTip==nil then db.cursorTip=true end
+    if not corners[db.tipSide] then db.tipSide=nil end
+    db.tipX=math.max(0,math.min(240,tonumber(db.tipX) or 16))
+    db.tipY=math.max(0,math.min(240,tonumber(db.tipY) or 20))
     if db.selfModifier~="SHIFT-" and db.selfModifier~="CTRL-" and db.selfModifier~="ALT-" then db.selfModifier="none" end
     db.bindings=db.bindings or {}
     db.bindings.friendly=db.bindings.friendly or {}
@@ -1867,6 +2038,7 @@ U.login(function()
         hooksecurefunc("CompactPartyFrame_Generate",function() pending=true end)
     end
     tick:SetScript("OnUpdate",function(_,dt)
+        if trialCleanup and not (observing and capture.trial) and not InCombatLockdown() then releaseTrial() end
         if restorePending and not InCombatLockdown() then
             closePad()
             restorePending=false
@@ -1883,9 +2055,10 @@ U.login(function()
             syncPortrait(TargetFrame)
         end
         ht=ht+dt
+        if db.cursorTip and db.tipSide then pcall(placeWorldTip) end
         if ht>=.055 then
             ht=0
-            pcall(placeWorldTip)
+            if not (db.cursorTip and db.tipSide) then pcall(placeWorldTip) end
             if not pcall(hintsForUnit) then hint:Hide() end
         end
     end)
@@ -1904,6 +2077,7 @@ U.login(function()
                 record("UNDO STEP "..t.step)
                 drawGuide(t)
             end
+        elseif msg=="right" then startTrial()
         elseif msg=="enemy" then
             if observing then stopDebug("switch") end
             enemyPanel=enemyPanel or makeEnemyPanel()
