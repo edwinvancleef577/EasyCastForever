@@ -193,9 +193,10 @@ end
 -- OnClick script or write the client's click-casting profile.
 local portraits={}
 local pending=true
+local targetPending=false
 -- SecureUnitButton checks type1/type2 BEFORE resolving helpbutton and
 -- harmbutton. When the client reports None, its default target/menu type
--- causes an early return. Mask only that inherited type for an EC route.
+-- causes an early return. Mask only standard interactions for an EC route.
 -- The empty attribute is Blizzard's ATTRIBUTE_NOOP. Never replace a
 -- custom type, edit the global click profile, or change frames in combat.
 local nativeModes={}
@@ -216,14 +217,16 @@ local function syncPrimary(b,owned,p,i)
     if owned[key] and current~="" then owned[key]=nil end
     local active=owned[p.."helpbutton"..i] or owned[p.."harmbutton"..i]
     local mask=active and nativeModes[key]~=nil and nativeModes[key]==Enum.ClickBindingType.None
-    if mask and not owned[key] and current==nil then
-        local inherited=b:GetAttribute(p,"type",tostring(i))
-        if inherited=="target" or inherited=="menu" or inherited=="togglemenu" then
+    if mask and not owned[key] then
+        local interaction=b:GetAttribute(p,"type",tostring(i))
+        if interaction=="target" or interaction=="menu" or interaction=="togglemenu" then
+            -- Some unit buttons set the exact key rather than *type1/2.
+            -- Save that value so disabling EC restores the original action.
+            owned[key]={previous=current}
             b:SetAttribute(key,"")
-            owned[key]=true
         end
     elseif not mask and owned[key] then
-        b:SetAttribute(key,nil);owned[key]=nil
+        b:SetAttribute(key,owned[key].previous);owned[key]=nil
     end
 end
 local function syncPortrait(b)
@@ -247,8 +250,8 @@ local function syncPortrait(b)
                 if id then
                     if owned[key] or (current==nil and b:GetAttribute(p,kind.."button",tostring(i))==nil) then
                         if b:GetAttribute(attr)~=id then b:SetAttribute(attr,id) end
+                        if b:GetAttribute(action)~="spell" then b:SetAttribute(action,"spell") end
                         if not owned[key] then
-                            b:SetAttribute(action,"spell")
                             b:SetAttribute(key,route)
                             owned[key]=true
                         end
@@ -268,7 +271,7 @@ local function syncPortraits()
     pending=true
     if InCombatLockdown() then return end
     pcall(samplePrimary)
-    pending=false
+    pending=false;targetPending=false
     syncPortrait(PlayerFrame);syncPortrait(TargetFrame);syncPortrait(PetFrame)
     if primaryPaused or db.portraitsOff then
         -- Include recycled party frames that previously received EC routes.
@@ -343,7 +346,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.2"
+local version="0.3.3"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -673,6 +676,18 @@ local function cursorTick(t)
     cursorPanel.live:SetText("SpellIsTargeting: "..flag(aim).."   ·   Spell ID: "..num(id).."   ·   UI: "..(t.ui or "?"))
     cursorPanel.signal:SetText("Mouseover: "..tag("mouseover").."   ·   Highlight: "..flag(safeRead(UnitHasMouseoverHighlight,"player")))
     if step==8 then return end
+    if step<4 and active then
+        if not t.early then
+            record("CURSOR early targeting; pause until cancelled, then restart baseline")
+            t.early=true
+            cursorPanel.task:SetText(L("Bitte zuerst den Heilcursor mit Esc beenden.","Cancel the spell cursor with Esc first."))
+            cursorPanel.note:SetText(L("Zauber erst in Schritt 4 per Taste wählen.","Wait until step 4 to press the heal key."))
+        end
+        cursorPanel.time:SetText(left.." s")
+        return
+    elseif t.early then
+        t.early=nil;cursorStep(t,1);return
+    end
     if step==4 then
         if active then cursorStep(t,5) end
         return
@@ -687,6 +702,91 @@ local function cursorTick(t)
         t.sampled=true;record("SAMPLE step="..step);reportState(true)
     end
     if elapsed>=4 then cursorStep(t,step+1) end
+end
+-- Observe the hostile route without changing a binding or trying a cast.
+local enemyPanel
+local function enemyRead(i,p,u)
+    local api=C_Spell or {}
+    local id=resolved(db.bindings.hostile[p..buttons[i]])
+    local base=p:lower()
+    local route="ecfharm"..i
+    local f=TargetFrame
+    local actual,action,bound
+    if f and not (f.IsForbidden and f:IsForbidden()) then
+        actual=safeRead(f.GetAttribute,f,base,"harmbutton",tostring(i))
+        action=safeRead(f.GetAttribute,f,base,"type","-"..route)
+        bound=safeRead(f.GetAttribute,f,base,"spell","-"..route)
+    end
+    local ok,reason=pcall(nativeAction,buttons[i],f)
+    if not ok then reason="?" end
+    local path=not id and "empty" or db.portraitsOff and "off" or reason or
+        actual~=route and (actual and "other" or "missing") or action~="spell" and "no-action" or
+        bound~=id and "wrong-id" or "EC"
+    local line="ENEMY "..p..buttons[i].." targetFrame="..path.." bound="..num(bound).." resolved="..num(id)
+        .." native="..num(nativeModes[base.."type"..i]).." world="..bindingState(p,i)
+        .." mask="..flag(not not (f and portraits[f] and portraits[f][base.."type"..i]))
+        .." owned="..flag(not not (f and portraits[f] and portraits[f][base.."harmbutton"..i]))
+    if not id then return line,L("Unbelegt","Unbound") end
+    local inRange=safeRead(api.IsSpellInRange,id,u)
+    local usable=safeRead(api.IsSpellUsable,id)
+    local auto=safeRead(api.IsAutoAttackSpell,id)
+    local cd=safeRead(api.GetSpellCooldown,id)
+    local start,duration=field(cd,"startTime"),field(cd,"duration")
+    local left
+    if type(start)=="number" and type(duration)=="number" then left=math.max(0,math.ceil(start+duration-clock())) end
+    line=line.." unit="..u.." range="..flag(inRange).." usable="..flag(usable)
+        .." cd="..num(left).." auto="..flag(auto).." current="..flag(safeRead(api.IsCurrentSpell,id))
+        .." known="..flag(safeRead(C_SpellBook and C_SpellBook.IsSpellKnown,id))
+    local state=path~="EC" and path or inRange==false and L("Distanz","Range")
+        or left and left>0 and left.." s" or usable==false and L("Nicht nutzbar","Unusable")
+        or auto and L("Autoangriff","Auto attack") or "EC"
+    return line,(safeRead(U.spell,id) or ("ID "..id)).." · "..state
+end
+local function enemyTick()
+    local t=capture.enemy
+    local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
+    local f=mousePortrait()
+    local unit=tag("target")
+    local where=f and f==TargetFrame and "target-frame" or f and "other-frame" or "world/UI"
+    local aimed=unit=="enemy" and not safeRead(UnitIsDeadOrGhost,"target")
+    local line="FOCUS "..where.." scan="..(safeRead(focusReading) or "?").." target="..unit.." mouse="..tag("mouseover").." mod="..p
+    local changed=line~=t.last
+    if changed then t.last=line;record(line) end
+    enemyPanel.focus:SetText(not aimed and L("Gegner wählen","Select an enemy") or f and f==TargetFrame and L("Zielporträt","Target portrait") or
+        f and L("Anderes Porträt","Other portrait") or L("Welt / UI","World / UI"))
+    enemyPanel.time:SetText(math.max(0,math.ceil(60-(clock()-capture.start))).." s")
+    for i=1,2 do
+        local ok,info,label=pcall(enemyRead,i,p,"target")
+        if not ok then info="ENEMY "..buttons[i].." unavailable";label="?" end
+        if changed or info~=t[i] then t[i]=info;record(info) end
+        enemyPanel.rows[i]:SetText(labels[i].."   "..label)
+    end
+    enemyPanel.world:SetText(not db.world and L("Welt aus","World off")
+        or not db.modifiedClicks and L("Welt: L/R mit Zusatz aus.","World: modified L/R off.")
+        or p=="" and L("Welt: L/R ohne Zusatz = WoW.","World: plain L/R = WoW.")
+        or selfMode(p) and L("Welt: Selbstzauber aktiv.","World: self-cast active.")
+        or ("World "..pretty(p).."   L: "..bindingState(p,1).."   R: "..bindingState(p,2)))
+end
+local function makeEnemyPanel()
+    local f=CreateFrame("Frame",nil,UIParent)
+    f:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-32,-96);f:SetSize(394,230)
+    f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
+    U.label(f,L("EasyCast   ·   Gegner","EasyCast   ·   Enemy"),14,12,170,U.gold)
+    f.focus=U.small(f,"",182,14,146,U.gold,"RIGHT")
+    f.time=U.small(f,"",332,14,46,U.gold,"RIGHT")
+    U.line(f,14,34,366,1,U.brass)
+    f.rows={U.label(f,"",14,44,366),U.label(f,"",14,66,366)}
+    f.world=U.small(f,"",14,91,366,U.gold)
+    U.line(f,14,112,366,1,U.brass)
+    local tasks={
+        L("1  Gegner wählen. Auf sein Porträt oben zeigen.","1  Target an enemy. Hover its target portrait."),
+        L("2  Auf den Lebensbalken daneben zeigen.","2  Hover the health bar beside the portrait."),
+        L("3  Auf die Gegnerfigur in der Welt zeigen.","3  Hover the enemy in the world."),
+        L("Keine Klicks nötig. Zauber bleiben aktiv!","No clicks needed. Spells remain live!"),
+        L("/ec report  ·  Beenden und Bericht öffnen","/ec report  ·  Finish and open report")}
+    for i,v in ipairs(tasks) do U.small(f,v,14,122+20*(i-1),366,i>=4 and U.gold or U.ivory) end
+    f:Hide()
+    return f
 end
 local function sampleButtons()
     for i=3,5 do
@@ -1075,6 +1175,7 @@ local function primaryHeader(usePad)
 end
 local function stopDebug(reason)
     if not observing then return end
+    if enemyPanel then enemyPanel:Hide() end
     if cursorPanel then cursorPanel:Hide() end
     if probe then probe:Hide() end
     if practice then practice:Hide() end
@@ -1202,6 +1303,12 @@ local function debugToggle(silent,mouseView,primary,usePad)
         if dtState>=0.05 then
             dtState=0
             if capture.cursor then cursorTick(capture.cursor) end
+            if capture.enemy and elapsed>=capture.enemy.nextSample then
+                capture.enemy.nextSample=elapsed+.15
+                if not pcall(enemyTick) and not capture.enemy.warned then
+                    capture.enemy.warned=true;record("ENEMY sample unavailable")
+                end
+            end
             reportState(false)
         end
         if practice and practice:IsShown() then practice.timer:SetText(math.max(0,math.ceil(60-elapsed)).." s") end
@@ -1593,7 +1700,9 @@ U.login(function()
     for _,event in ipairs({"SPELLS_CHANGED","SPELL_TEXT_UPDATE","PLAYER_ENTERING_WORLD","GROUP_ROSTER_UPDATE","UNIT_PET","PLAYER_REGEN_ENABLED","EDIT_MODE_LAYOUTS_UPDATED"}) do
         pcall(tick.RegisterEvent,tick,event)
     end
+    tick:RegisterEvent("PLAYER_TARGET_CHANGED")
     tick:SetScript("OnEvent",function(_,event)
+        if event=="PLAYER_TARGET_CHANGED" then targetPending=true;return end
         if event=="MODIFIER_STATE_CHANGED" then pcall(samplePrimary);return end
         if event=="SPELLS_CHANGED" or event=="SPELL_TEXT_UPDATE" or event=="PLAYER_ENTERING_WORLD" then bookDirty=true end
         pending=true
@@ -1622,6 +1731,9 @@ U.login(function()
         if pending and not InCombatLockdown() then
             if bookDirty then bookDirty=false;refreshSpells() end
             syncPortraits()
+        elseif targetPending and not InCombatLockdown() then
+            targetPending=false
+            syncPortrait(TargetFrame)
         end
         ht=ht+dt
         if ht>=.055 then
@@ -1644,6 +1756,14 @@ U.login(function()
                 record("UNDO STEP "..t.step)
                 drawGuide(t)
             end
+        elseif msg=="enemy" then
+            if observing then stopDebug("switch") end
+            enemyPanel=enemyPanel or makeEnemyPanel()
+            debugToggle(true)
+            capture.enemy={nextSample=0}
+            record("ENEMY targetFrame=portrait route, not a confirmed cast. Range, cooldown and usable refer to selected target.")
+            enemyPanel:Show()
+            if not pcall(enemyTick) then record("ENEMY initial sample unavailable") end
         elseif msg=="cursor" then
             if observing then stopDebug("switch") end
             cursorPanel=cursorPanel or makeCursorPanel()
@@ -1655,7 +1775,7 @@ U.login(function()
             if not ok or accepted==false then record("Unavailable: CURSOR_CHANGED") end
             cursorStep(capture.cursor,1);cursorPanel:Show();cursorTick(capture.cursor);reportState(true)
         elseif msg=="mouse" then
-            if observing and capture.cursor then stopDebug("switch") end
+            if observing and (capture.cursor or capture.enemy) then stopDebug("switch") end
             if observing and capture.primary then stopDebug("switch") end
             if observing and not capture.mouseView then
                 probe=probe or makeProbe();probe:Show()
@@ -1682,5 +1802,5 @@ U.login(function()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
-    U.say(version.." · /ec    /ec test    /ec mouse    /ec report")
+    U.say(version.." · /ec    /ec test    /ec enemy    /ec cursor    /ec report")
 end)
