@@ -3,7 +3,10 @@
 ## Notes: OctoWoW Forever: Click casting for your party and pets. /ec
 ## Notes-deDE: OctoWoW Forever: Klickzauber für Gruppe und Begleiter. /ec
 ## Author: VanCleef
-## Version: 0.3.7-alpha
+## Version: 1.0
 ## SavedVariablesPerCharacter: EasyCastForeverDB, EasyCastForeverProfiles
 EasyCore.lua
+Hints.lua
+Keys.lua
+Tap.lua
 Main.lua

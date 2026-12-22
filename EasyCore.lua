@@ -98,6 +98,17 @@ function U.small(f,s,x,y,w,c,align)
 end
 local off={.19,.166,.126}
 function U.active(b,on)
+    if b.tick then
+        b.tick:SetShown(on and true or false)
+        b.text:SetTextColor(unpack(on and ivory or quiet))
+        return
+    elseif b.choice then
+        U.color(b.edge,on and gold or brass)
+        U.color(b.inside,on and {.31,.205,.075} or {.105,.098,.085})
+        b.text:SetTextColor(unpack(on and gold or ivory))
+        if b.emblem then b.emblem:SetAlpha(on and 1 or .78) end
+        return
+    end
     if b.easyNative then
         if on then b:LockHighlight() else b:UnlockHighlight() end
         b.text:SetTextColor(unpack(on and U.gold or U.ivory))
@@ -135,6 +146,73 @@ function U.button(p,s,x,y,w,h,fn,flat)
     b.text=U.label(b,s,1,math.floor((h-13)/2),w-2,ivory,nil,"CENTER")
     if fn then b:SetScript("OnClick",fn) end
     return b
+end
+-- Tabs and field choices stay dark. Reserve native red buttons for actions.
+function U.choice(p,s,x,y,w,h,fn,texture)
+    local b=U.button(p,s,x,y,w,h,fn,true)
+    b.choice=true
+    if texture then
+        local size=math.min(24,h-6)
+        b.emblem=U.icon(b,texture,6,math.floor((h-size)/2),size,true)
+        b.text:ClearAllPoints()
+        b.text:SetPoint("TOPLEFT",size+9,-math.floor((h-13)/2))
+        b.text:SetWidth(w-size-14)
+    end
+    U.active(b,false)
+    return b
+end
+function U.check(p,title,x,y,w,fn,texture)
+    local b=CreateFrame("Button",nil,p)
+    b:SetSize(w,26);b:SetPoint("TOPLEFT",x,-y)
+    U.fill(b,{1,.78,.28,.09},"HIGHLIGHT")
+    U.icon(b,"Interface\\Buttons\\UI-CheckBox-Up",-2,-1,28)
+    b.tick=U.icon(b,"Interface\\Buttons\\UI-CheckBox-Check",0,-1,26)
+    b.tick:SetDrawLayer("OVERLAY")
+    if texture then U.icon(b,texture,28,2,22,true) end
+    local offset=texture and 56 or 27
+    b.text=U.label(b,title,offset,6,math.max(1,w-offset))
+    b:SetScript("OnClick",fn)
+    return b
+end
+function U.inset(p,x,y,w,h)
+    local f=CreateFrame("Frame",nil,p)
+    f:SetPoint("TOPLEFT",x,-y);f:SetSize(w,h)
+    U.skin(f,brass,{.026,.038,.06,.96})
+    return f
+end
+
+-- Syncing the thumb after a tab change must never edit the new profile.
+function U.slider(p,x,y,w,label,lo,hi,step,changed)
+    U.label(p,label,x,y,w-78,ivory)
+    local value=U.label(p,"",x+w-79,y,79,gold,nil,"RIGHT")
+    local rail=w-56
+    local slider=CreateFrame("Slider",nil,p)
+    slider:SetSize(rail,21);slider:SetPoint("TOPLEFT",x+28,-y-15)
+    slider:SetOrientation("HORIZONTAL");slider:SetMinMaxValues(lo,hi)
+    slider:SetValueStep(step);slider:EnableMouse(true)
+    if slider.SetObeyStepOnDrag then slider:SetObeyStepOnDrag(true) end
+    U.line(slider,0,7,rail,7,brass,"BACKGROUND")
+    U.line(slider,1,8,rail-2,5,{.04,.033,.025},"BORDER")
+    local fill=U.line(slider,1,9,1,3,{.86,.55,.16})
+    if lo<0 then U.line(slider,-lo*rail/(hi-lo),5,1,11,ivory) end
+    local thumb=slider:CreateTexture(nil,"OVERLAY")
+    thumb:SetSize(25,25);thumb:SetTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+    slider:SetThumbTexture(thumb)
+    local current,syncing
+    function slider:display(n,text)
+        current=n;syncing=true;self:SetValue(n);syncing=false
+        value:SetText(text or tostring(n))
+        fill:SetWidth(math.max(1,(rail-2)*(n-lo)/(hi-lo)))
+    end
+    local function set(n)
+        if syncing or not current then return end
+        n=math.max(lo,math.min(hi,lo+math.floor((n-lo)/step+.5)*step))
+        if n~=current then changed(n) end
+    end
+    slider:SetScript("OnValueChanged",function(_,n) set(n) end)
+    U.choice(p,"−",x,y+15,21,20,function() set(current-step) end)
+    U.choice(p,"+",x+w-21,y+15,21,20,function() set(current+step) end)
+    return slider
 end
 function U.tip(b,title,note)
     b:SetScript("OnEnter",function(self)
@@ -285,17 +363,24 @@ function U.login(start)
     end)
 end
 -- A single open menu per add-on. All entries use the same local theme.
+local openList
 function U.dropdown(parent,x,y,w,items,choose)
     local list=CreateFrame("Frame",nil,parent)
     list:SetSize(w,4+25*#items)
-    if y>360 then list:SetPoint("BOTTOMLEFT",parent,"TOPLEFT",x,-y)
+    if y+30+25*#items>405 then list:SetPoint("BOTTOMLEFT",parent,"TOPLEFT",x,-y)
     else list:SetPoint("TOPLEFT",x,-y-26) end
     list:SetFrameLevel(parent:GetFrameLevel()+15);list:EnableMouse(true)
     U.skin(list);list:Hide()
-    local toggle=U.button(parent,"",x,y,w,26,function() list:SetShown(not list:IsShown()) end)
-    U.label(toggle,"v",w-22,5,16,U.gold,nil,"CENTER")
+    local toggle=U.choice(parent,"",x,y,w,26,function()
+        if openList and openList~=list then openList:Hide() end
+        list:SetShown(not list:IsShown())
+        if list:IsShown() then openList=list end
+    end)
+    list:SetScript("OnHide",function() if openList==list then openList=nil end end)
+    toggle.text:SetWidth(w-24)
+    U.icon(toggle,"Interface\\ChatFrame\\UI-ChatIcon-ScrollDown-Up",w-23,2,22)
     for index,name in ipairs(items) do
-        U.button(list,name,2,2+(index-1)*25,w-4,24,function()
+        U.choice(list,name,2,2+(index-1)*25,w-4,24,function()
             list:Hide();choose(index)
         end)
     end
