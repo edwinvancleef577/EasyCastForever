@@ -356,7 +356,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.5"
+local version="0.3.6"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -833,7 +833,7 @@ local function debugClick(event,button)
                 .." route="..(route=="ecf"..(kind or "")..i and "EC" or "-"))
         end
         status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button,b)
-    elseif capture.trial and capture.trial.armed and i==2 and p=="" then status="PROBE · no spell"
+    elseif capture.trial and capture.trial.armed and not capture.trial.tail and i==2 and p=="" then status=capture.trial.id and ("PROBE · target "..capture.trial.id) or "PROBE · no spell"
     elseif i<3 and p=="" then status=L("Welt: WoW ohne Zusatz","World: native without modifier")
     elseif i<3 and not worldKey(i,p) then status=L("Welt L/R + Taste aus","World L/R + key off")
     elseif not db.world or not worldKey(i,p) then status=L("Welt aus","World off")
@@ -1185,34 +1185,62 @@ local function primaryHeader(usePad)
     end
     return table.concat(lines,"\n")
 end
--- Explicit, single-use BUTTON2 delivery test. No action attributes, never
--- change saved bindings or EC's live bindings. Only arm on the selected mob.
+-- Explicit one-shot diagnostics. /ec right is always inert. Only /ec
+-- rightcast can arm the dedicated action; never write a permanent binding.
 local trialButton,trialPanel,trialCleanup
 local function releaseTrial()
-    if trialPanel then trialPanel:Hide() end
+    if trialPanel then trialPanel:Hide();trialPanel.cue:Hide() end
     if not trialButton or not trialCleanup then return end
     if InCombatLockdown() then return end
     ClearOverrideBindings(trialButton)
+    trialButton:SetAttribute("ec-live",nil)
+    trialButton:SetAttribute("ec-down",nil)
+    setAction(trialButton,"ecprobe",nil)
     trialCleanup=false
 end
 local function makeTrial()
     local b=CreateFrame("Button","EasyCastForeverProbeRight",UIParent,"SecureActionButtonTemplate,SecureHandlerStateTemplate")
     b:SetSize(1,1);b:SetPoint("TOPLEFT");b:EnableMouse(false)
     b:RegisterForClicks("AnyDown","AnyUp")
+    b:SetAttribute("useOnKeyDown",false)
+    b:SetAttribute("*unit-ecprobe","target")
     b:SetAttribute("_onstate-eccombat",[[
-        if newstate=="yes" then self:ClearBindings() end
+        if newstate=="yes" then
+            self:SetAttribute("ec-live",nil)
+            self:SetAttribute("ec-down",nil)
+            self:ClearBindings()
+        end
     ]])
     RegisterStateDriver(b,"eccombat","[combat] yes; no")
     if b:GetAttribute("state-eccombat")~="no" then return end
-    function b:ReadTrial(down,hostile)
+    function b:ReadTrial(down,hostile,dispatch)
         local t=observing and capture.trial
         if not t then return end
         record("PROBE secure "..(down and "DOWN" or "UP").." hostile="..flag(hostile))
-        if down then t.down=true else t.up=true end
+        if down then t.down=true else
+            t.up=true
+            if t.id then
+                record("PROBE "..(dispatch and "dispatch" or "cancel").." unit=target spell="..t.id)
+            end
+        end
     end
     SecureHandlerWrapScript(b,"OnClick",b,[[
-        if not down then self:ClearBindings() end
-        self:CallMethod("ReadTrial",down and true or false,UnitExists("mouseover") and PlayerCanAttack("mouseover"))
+        if button~="RightButton" then return false end
+        local hostile=UnitExists("mouseover") and PlayerCanAttack("mouseover")
+        local valid=self:GetAttribute("ec-live") and hostile and not UnitIsDead("mouseover")
+            and UnitExists("target") and PlayerCanAttack("target") and not UnitIsDead("target")
+            and not IsModifierKeyDown() and not PlayerInCombat()
+        if down then
+            self:SetAttribute("ec-down",valid or nil)
+            self:CallMethod("ReadTrial",true,hostile,false)
+            return false
+        end
+        local dispatch=valid and self:GetAttribute("ec-down")
+        self:SetAttribute("ec-live",nil)
+        self:SetAttribute("ec-down",nil)
+        self:ClearBindings()
+        self:CallMethod("ReadTrial",false,hostile,dispatch or false)
+        if dispatch then return "ecprobe" end
         return false
     ]])
     trialButton=b
@@ -1220,21 +1248,59 @@ local function makeTrial()
 end
 local function trialReady()
     local focus=focusReading()
-    return (focus=="none" or focus=="world") and not IsAltKeyDown() and not IsShiftKeyDown() and not IsControlKeyDown()
-        and not safeRead(SpellIsTargeting) and not GetCursorInfo() and not safeRead(IsMouselooking)
-        and UnitExists("target") and UnitExists("mouseover") and not UnitIsDeadOrGhost("target")
-        and UnitCanAttack("player","mouseover") and safeRead(UnitIsUnit,"mouseover","target")
+    if focus~="none" and focus~="world" then return false,"ui-focus" end
+    if IsAltKeyDown() or IsShiftKeyDown() or IsControlKeyDown() then return false,"modifier" end
+    if safeRead(SpellIsTargeting) or GetCursorInfo() then return false,"cursor" end
+    if safeRead(IsMouselooking) then return false,"camera" end
+    if not UnitExists("target") or UnitIsDeadOrGhost("target") then return false,"target" end
+    if not UnitExists("mouseover") then return false,"hover-lost" end
+    if not UnitCanAttack("player","mouseover") then return false,"not-hostile" end
+    if not safeRead(UnitIsUnit,"mouseover","target") then return false,"other-unit" end
+    return true
+end
+local function cueTrial(t)
+    local cue=trialPanel.cue
+    local x,y=GetCursorPosition()
+    local scale=UIParent:GetEffectiveScale()
+    cue:ClearAllPoints()
+    cue:SetPoint("CENTER",UIParent,"BOTTOMLEFT",x/scale,y/scale+(y/scale>80 and -52 or 52))
+    local seconds=math.max(1,math.ceil(math.min(4-t.life,15-t.age)))
+    if t.seconds~=seconds or t.down~=t.shownDown then
+        t.seconds=seconds;t.shownDown=t.down
+        local text=t.down and L("LOSLASSEN","RELEASE") or L("JETZT RECHTS","RIGHT-CLICK NOW")
+        cue.label:SetText(text.."   "..seconds.." s")
+    end
+    cue:Show()
 end
 local function trialTick(t,dt)
+    if t.up or t.released then
+        if not t.id then return "click" end
+        if not t.tail then
+            t.tail=0;releaseTrial()
+            record("PROBE after click; observing client events only")
+        end
+        t.tail=t.tail+dt
+        if t.tail>=6 then return "click" end
+        return
+    end
     if InCombatLockdown() then return "combat" end
-    if t.up or t.released then return "click" end
-    if t.age>=15 then return "timeout" end
     t.age=t.age+dt
-    local ready=trialReady()
+    if t.age>=15 then return "timeout" end
+    local ready,reason=trialReady()
     if t.armed then
         t.life=t.life+dt
         if t.life>=4 then return "expired" end
-        if not (t.down or t.pressed) and not ready then return "left" end
+        if not ready and (t.id or not (t.down or t.pressed)) then return reason end
+        if t.id then
+            if IsMouseButtonDown("LeftButton") then return "both" end
+            if not db.world or resolved(db.bindings.hostile.RightButton)~=t.id then return "binding-changed" end
+            if t.down or t.pressed then
+                t.held=t.held+dt
+                local x,y=GetCursorPosition()
+                if t.held>.4 or (x-t.x)^2+(y-t.y)^2>36 then return "hold-or-drag" end
+            else t.x,t.y=GetCursorPosition() end
+        end
+        cueTrial(t)
         return
     end
     local free=not IsMouseButtonDown("LeftButton") and not IsMouseButtonDown("RightButton")
@@ -1242,19 +1308,32 @@ local function trialTick(t,dt)
     if t.hover<.35 then return end
     if trialButton:GetAttribute("state-eccombat")~="no" then return "combat-state" end
     if GetBindingAction("BUTTON2",true)~="TURNORACTION" then return "occupied" end
+    if t.id then
+        if not db.world or resolved(db.bindings.hostile.RightButton)~=t.id then return "binding-changed" end
+        if safeRead(C_Spell and C_Spell.IsSpellInRange,t.id,"target")==false then return "out-of-range" end
+        t.x,t.y=GetCursorPosition();t.held=0
+    end
     trialCleanup=true
+    setAction(trialButton,"ecprobe",t.id)
+    trialButton:SetAttribute("ec-down",nil)
+    trialButton:SetAttribute("ec-live",t.id and true or nil)
     SetOverrideBindingClick(trialButton,false,"BUTTON2",trialButton:GetName(),"RightButton")
     local expected="CLICK "..trialButton:GetName()..":RightButton"
     if GetBindingAction("BUTTON2",true)~=expected then return "binding-rejected" end
     t.armed=true
-    record("PROBE armed BUTTON2 verified; no action")
+    record("PROBE armed BUTTON2 verified; "..(t.id and ("spell="..t.id) or "no action"))
     trialPanel.step:SetText(L("JETZT einmal rechts auf die Figur klicken.","NOW right-click the model once."))
+    cueTrial(t)
 end
 local function stopDebug(reason)
     if not observing then return end
     if capture.trial then
         local t=capture.trial
         releaseTrial()
+        if reason=="out-of-range" then U.say(L("Außer Reichweite. Test beendet.","Out of range. Test ended."))
+        elseif t.armed and reason~="logout" and not (t.down or t.pressed or t.up or t.released) then
+            U.say(L("Kein Rechtsklick erfasst. Test beendet.","No right-click recorded. Test ended."))
+        end
         record("PROBE armed="..flag(not not t.armed).." secureDown="..flag(not not t.down)
             .." secureUp="..flag(not not t.up).." restored="..flag(safeRead(GetBindingAction,"BUTTON2",true)=="TURNORACTION"))
     end
@@ -1298,10 +1377,15 @@ end
 local function debugEvent(_,event,unit,a,b,c)
     if event=="PLAYER_LOGOUT" then stopDebug("logout");return end
     if capture.trial then
-        if event=="PLAYER_REGEN_DISABLED" then stopDebug("combat");return end
-        if event=="PLAYER_TARGET_CHANGED" then stopDebug("target-changed");return end
+        local t=capture.trial
+        if not (t.id and (t.up or t.released)) then
+            if event=="PLAYER_REGEN_DISABLED" then stopDebug("combat");return end
+            if event=="PLAYER_TARGET_CHANGED" then stopDebug("target-changed");return end
+        end
         if (event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP") and not U.private(unit) and unit=="RightButton" then
-            if event=="GLOBAL_MOUSE_DOWN" then capture.trial.pressed=true else capture.trial.released=true end
+            if not t.tail then
+                if event=="GLOBAL_MOUSE_DOWN" then t.pressed=true else t.released=true end
+            end
         end
     end
     if capture.cursor and event=="CURSOR_CHANGED" then
@@ -1425,14 +1509,24 @@ local function debugToggle(silent,mouseView,primary,usePad)
         end
     else reportState(true) end
 end
-local function startTrial()
+local function startTrial(live)
     if observing then stopDebug("switch") end
     if U.lock() then return end
+    local id=live and resolved(db.bindings.hostile.RightButton) or nil
+    if live and (not db.world or not id) then
+        return U.say(L("Welt aktivieren und Feindlich > Rechts ohne Zusatz belegen.","Enable World and bind Hostile > Right without modifiers."))
+    end
     if not trialPanel then
         local f=CreateFrame("Frame",nil,UIParent)
         f:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-32,-96);f:SetSize(406,145)
         f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
-        U.label(f,L("EasyCast   ·   Ein Rechtsklick ohne Zauber","EasyCast   ·   One right-click without a spell"),13,12,380,U.gold)
+        f.title=U.label(f,"",13,12,380,U.gold)
+        local cue=CreateFrame("Frame",nil,UIParent)
+        cue:SetFrameStrata("TOOLTIP");cue:SetFrameLevel(9000);cue:EnableMouse(false)
+        cue:SetClampedToScreen(true);cue:SetSize(304,42);cue:Hide()
+        U.skin(cue,U.gold,{.04,.05,.04,.98})
+        cue.label=U.label(cue,"",4,11,296,U.gold,"GameFontNormalLarge","CENTER")
+        f.cue=cue
         f.step=U.label(f,"",13,44,380,U.ivory)
         U.small(f,L("Erst bei JETZT klicken. Nicht ziehen. Kamera kurz belegt.",
             "Wait for NOW. Do not drag. Camera briefly reserved."),13,70,380)
@@ -1442,11 +1536,13 @@ local function startTrial()
         f:Hide();trialPanel=f
     end
     if not (UnitExists("target") and UnitCanAttack("player","target") and not UnitIsDeadOrGhost("target")) then
-        return U.say(L("Lebenden Gegner wählen, dann /ec right.","Select a living enemy, then /ec right."))
+        return U.say(L("Lebenden Gegner wählen, dann ","Select a living enemy, then ")..(live and "/ec rightcast" or "/ec right"))
     end
     debugToggle(true)
-    capture.trial={age=0,life=0,hover=0}
-    record("PROBE one right click; no spell; selected hostile only; outside combat")
+    capture.trial={age=0,life=0,hover=0,id=id}
+    trialPanel.title:SetText(id and (L("ECHTER ZAUBER: ","LIVE CAST: ")..(U.spell(id) or tostring(id)).." ("..id..")")
+        or L("EasyCast   ·   Ein Rechtsklick ohne Zauber","EasyCast   ·   One right-click without a spell"))
+    record("PROBE one right click; "..(id and ("LIVE spell="..id) or "no spell").."; selected hostile only; outside combat")
     if not trialButton then
         local ok,ready=pcall(makeTrial)
         if not ok or not ready then stopDebug("trial-unavailable");return end
@@ -2077,7 +2173,8 @@ U.login(function()
                 record("UNDO STEP "..t.step)
                 drawGuide(t)
             end
-        elseif msg=="right" then startTrial()
+        elseif msg=="right" then startTrial(false)
+        elseif msg=="rightcast" then startTrial(true)
         elseif msg=="enemy" then
             if observing then stopDebug("switch") end
             enemyPanel=enemyPanel or makeEnemyPanel()
