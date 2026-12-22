@@ -271,7 +271,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.2.9"
+local version="0.2.10"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -592,7 +592,8 @@ local function primarySample()
     return {t=clock(),x=x,y=y,guid=guid,target=target,mouse=mouse,npc=npc,
         focus=safeRead(focusReading) or "?",selection=tag("target"),
         mod=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()),
-        cam=safeRead(IsMouselooking),speed=safeRead(GetUnitSpeed,"player")}
+        cam=safeRead(IsMouselooking),speed=safeRead(GetUnitSpeed,"player"),
+        visible=safeRead(IsCursorVisible),facing=safeRead(GetPlayerFacing)}
 end
 local function primaryWhere(s)
     if not s then return "?" end
@@ -605,10 +606,24 @@ local function compareID(a,b)
     if not a or not b then return "?" end
     return a==b and "same" or "different"
 end
+-- Facing is the character's heading, not the free camera. Compare angles
+-- across north without recording either absolute heading.
+local function turnDegrees(a,b)
+    if type(a)=="number" and type(b)=="number" then
+        return math.abs((b-a+math.pi)%(2*math.pi)-math.pi)*180/math.pi
+    end
+end
 local function measure(g,s,delta)
     local d=distance(g.start,s)
     if d then g.max=math.max(g.max or 0,d) else g.unknown=true end
-    if delta then g.delta=math.max(g.delta or 0,delta) end
+    if delta then
+        g.delta=math.max(g.delta or 0,delta)
+        g.total=(g.total or 0)+delta
+    end
+    local turn=turnDegrees(g.start.facing,s.facing)
+    if turn and s~=g.start then g.turn=math.max(g.turn or 0,turn) end
+    if s.visible~=nil then g.hidden=g.hidden or not s.visible end
+    if g.start.guid and s.mouse=="none" and not g.lost then g.lost=1000*(s.t-g.start.t) end
     if s.cam then g.camera=true end
     if type(s.speed)=="number" then g.moving=g.moving or s.speed>0 end
     if s.mod~=g.start.mod then g.modified=true end
@@ -619,6 +634,81 @@ end
 local function rounded(v)
     return v and string.format("%.1f",v) or "?"
 end
+-- This guide labels intended gestures. Never infer intent from a camera
+-- event or pixel distance: those are exactly what the experiment measures.
+local guide
+local guideSeconds=90
+local steps={
+    {code="CLICK",text=L("Kurz klicken, Maus still","Click briefly, keep still")},
+    {code="HOLD",text=L("1 s halten, Maus still","Hold still for 1 second")},
+    {code="TURN",text=L("1 s seitlich drehen","Turn sideways for 1 second")},
+    {code="FLICK",text=L("Ganz kurz seitlich drehen","Quick sideways flick")},
+}
+local function makeGuide()
+    local f=CreateFrame("Frame",nil,UIParent)
+    f:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-32,-116)
+    f:SetSize(356,318);f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
+    U.label(f,L("EasyCast   ·   Maustest","EasyCast   ·   Mouse test"),14,12,227,U.gold)
+    f.timer=U.small(f,"",244,14,97,U.gold,"RIGHT")
+    U.line(f,14,34,328,1,U.brass)
+    U.small(f,L("Freier Boden  ·  Keine Zusatztaste  ·  EC pausiert","Empty ground  ·  No modifiers  ·  EC paused"),14,44,330,U.ivory)
+    f.rows={}
+    for i=1,8 do
+        local y=68+(i-1)*23
+        local side=(i-1)%2+1
+        local task=steps[math.ceil(i/2)]
+        f.rows[i]={bg=U.line(f,9,y-5,338,22,{.23,.18,.09},"BORDER"),
+            number=U.small(f,"",14,y+1,23,U.gold,"CENTER"),
+            side=U.label(f,labels[side],44,y,65),
+            task=U.label(f,task.text,112,y,230)}
+    end
+    U.line(f,14,255,328,1,U.brass)
+    f.status=U.label(f,"",14,266,328,U.gold)
+    U.small(f,L("/ec back  ·  zurück       /ec report  ·  beenden","/ec back  ·  previous       /ec report  ·  finish"),14,293,330,U.quiet)
+    f:Hide()
+    return f
+end
+local function drawGuide(t,msg)
+    if not guide then return end
+    local sec=math.max(0,math.ceil(guideSeconds-(clock()-capture.start)))
+    if sec~=t.lastSec or t.lastStep~=t.step then
+        guide.timer:SetText((t.step-1).."/8   ·   "..sec.." s")
+        t.lastSec=sec
+    end
+    if t.lastStep~=t.step then
+        for i,row in ipairs(guide.rows) do
+            local color=i<t.step and U.green or i==t.step and U.gold or U.quiet
+            row.bg:SetShown(i==t.step)
+            row.number:SetText(i<t.step and "OK" or tostring(i))
+            row.number:SetTextColor(unpack(color))
+            row.side:SetTextColor(unpack(color))
+            row.task:SetTextColor(unpack(color))
+        end
+        t.lastStep=t.step
+        msg=t.step>8 and L("Fertig!  /ec report  öffnet den Bericht.","Done!  /ec report  opens the log.")
+            or L("Goldene Zeile ausführen, dann loslassen.","Follow the gold row, then release.")
+    end
+    if msg then guide.status:SetText(msg) end
+end
+local function guideRelease(t,g,i,ms)
+    if t.step>8 then return end
+    local step=t.step
+    local task=steps[math.ceil(step/2)]
+    local side=(step-1)%2+1
+    local why,msg
+    if g.chord or g.ui or g.modified or g.start.mod~="" then
+        why="context";msg=L("Einzeln auf freiem Boden wiederholen.","Retry one button over empty ground.")
+    elseif i~=side then
+        why="side";msg=L("Bitte wiederholen: ","Please retry: ")..labels[side]
+    elseif (task.code=="HOLD" or task.code=="TURN") and ms<500 then
+        why="too-fast";msg=L("Noch mal: etwa 1 Sekunde halten.","Retry: hold for about 1 second.")
+    elseif (task.code=="CLICK" or task.code=="FLICK") and ms>=350 then
+        why="too-slow";msg=L("Noch mal: schneller loslassen.","Retry: release more quickly.")
+    end
+    record(g.key.." STEP "..step.."/8 "..task.code..(why and " retry="..why or " recorded"))
+    if not why then t.step=step+1 end
+    drawGuide(t,msg)
+end
 local function primaryEdge(i,down,s,source)
     local t=capture.primary
     local other=t.held[3-i]
@@ -627,7 +717,7 @@ local function primaryEdge(i,down,s,source)
         if g and g.released then primaryEdge(i,false,g.released,"poll")
         elseif g then record(g.key.." missing UP") end
         t.serial=t.serial+1
-        g={key="#"..t.serial.." "..buttons[i],start=s,pre=t.previous,camera=s.cam}
+        g={key="#"..t.serial.." "..buttons[i],start=s,pre=t.previous,camera=s.cam,frames=0}
         t.held[i]=g
         if other and not other.released then other.chord=true;g.chord=true end
         measure(g,s)
@@ -636,7 +726,8 @@ local function primaryEdge(i,down,s,source)
             .." prePx="..rounded(distance(g.pre,s)).." down="..primaryWhere(s)
             .." preSelected="..compareID(g.pre and g.pre.guid,g.pre and g.pre.target)
             .." target="..s.selection.." selected="..compareID(s.guid,s.target)
-            .." mod="..(s.mod=="" and "-" or s.mod).." camera="..flag(s.cam))
+            .." mod="..(s.mod=="" and "-" or s.mod).." camera="..flag(s.cam)
+            .." visible="..flag(s.visible))
         return
     end
     if not g then record(buttons[i].." UP/"..source.." missing DOWN");return end
@@ -647,16 +738,21 @@ local function primaryEdge(i,down,s,source)
         or g.ui and "UI" or g.unknown and "UNKNOWN" or g.max>6 and "DRAG"
         or ms>=150 and "HOLD" or "SHORT"
     local before=g.pre
-    t.post[i]=g
+    t.post[#t.post+1]=g
     record(g.key.." UP/"..source.." "..kind.." ms="..rounded(ms).." maxPx="..rounded(g.max)
         .." peakDelta="..rounded(g.delta).." up="..primaryWhere(s)
         .." down/up="..compareID(g.start.guid,s.guid).." pre/up="..compareID(before and before.guid,s.guid)
         .." target="..s.selection.." targetChanged="..flag(g.swap or false)
         .." hoverChanged="..flag(g.changed or false).." camera="..flag(g.camera)
         .." moving="..flag(g.moving))
+    record(g.key.." MOTION frames="..g.frames.." sumDelta="..rounded(g.total)
+        .." faceDeg="..rounded(g.turn).." hidden="..flag(g.hidden)
+        .." lostMs="..(g.lost and rounded(g.lost) or g.start.guid and "-" or "?"))
+    guideRelease(t,g,i,ms)
 end
 local function primaryFrame()
     local t=capture.primary
+    drawGuide(t)
     local s=primarySample()
     local held={}
     for i=1,2 do
@@ -677,17 +773,21 @@ local function primaryFrame()
     for i=1,2 do
         local g=t.held[i]
         if g then
-            if not g.released then measure(g,s,delta) end
+            if not g.released then
+                g.frames=g.frames+1
+                measure(g,s,delta)
+            end
             if held[i]==false then
                 -- Allow a late GLOBAL_MOUSE_UP to arrive before inferring it.
                 if g.released then primaryEdge(i,false,g.released,"poll") else g.released=s end
             else g.released=nil end
         end
     end
-    for i,g in pairs(t.post) do
+    for i,g in ipairs(t.post) do
         record(g.key.." AFTER hover="..primaryWhere(s).." target="..s.selection
             .." pre/target="..compareID(g.pre and g.pre.guid,s.target)
-            .." down/target="..compareID(g.start.guid,s.target).." camera="..flag(s.cam))
+            .." down/target="..compareID(g.start.guid,s.target).." camera="..flag(s.cam)
+            .." visible="..flag(s.visible).." faceDeg="..rounded(turnDegrees(g.start.facing,s.facing)))
         t.post[i]=nil
     end
     t.previous=s
@@ -702,6 +802,15 @@ local function primaryEvent(event,button)
         local totals=down and capture.down or capture.up
         totals[i]=(totals[i] or 0)+1
         primaryEdge(i,down,primarySample(),"event")
+    elseif event=="PLAYER_STARTED_LOOKING" or event=="PLAYER_STOPPED_LOOKING"
+        or event=="PLAYER_STARTED_TURNING" or event=="PLAYER_STOPPED_TURNING" then
+        -- Keep the actual order, including events before DOWN or after UP.
+        record(event.." visible="..flag(safeRead(IsCursorVisible)).." mouse="..tag("mouseover"))
+    elseif event=="UPDATE_MOUSEOVER_UNIT" and next(t.held) then
+        local s=primarySample()
+        for _,g in pairs(t.held) do
+            if not g.released then measure(g,s) end
+        end
     elseif event=="MODIFIER_STATE_CHANGED" or event=="PLAYER_TARGET_CHANGED" then
         for _,g in pairs(t.held) do
             if event=="MODIFIER_STATE_CHANGED" then g.modified=true else g.swap=true end
@@ -715,7 +824,9 @@ local function primaryEvent(event,button)
 end
 local function primaryHeader()
     local lines={"EasyCast Forever "..version.." · PRIMARY · passive · EC spells paused",
-        "SHORT: <150 ms and <=6 px sampled displacement. BOTH takes priority. peakDelta is separate.",
+        "SHORT: <150 ms and <=6 px sampled displacement; may include camera turns. BOTH takes priority.",
+        "MOTION: frame deltas, character heading change, cursor hidden, first hover loss. No cast decision.",
+        "STEP = requested gesture, not a classification. For repeats use the last recorded attempt.",
         "pre/down/up: hover@focus. same/different compare IDs locally; ? = unavailable. Counts: global events only."}
     for i=1,2 do
         local a=safeRead(GetBindingAction,"BUTTON"..i,true)
@@ -734,6 +845,8 @@ local function stopDebug(reason)
             if g and g.released then primaryEdge(i,false,g.released,"poll")
             elseif g then record(g.key.." incomplete: no UP") end
         end
+        if guide then guide:Hide() end
+        record("GUIDE "..(primary.step-1).."/8")
     end
     record("STOP "..reason)
     observing=false
@@ -793,6 +906,7 @@ end
 local function debugToggle(silent,mouseView,primary)
     if observing then stopDebug("manual");return end
     if primary and (U.lock() or restorePending) then return end
+    if primary then guide=guide or makeGuide() end
     if reportFrame then reportFrame:Hide() end
     if menu then menu:Hide() end
     lastSelf=nil
@@ -802,11 +916,13 @@ local function debugToggle(silent,mouseView,primary)
     capture={mouseView=mouseView,marks=0,lines={},start=clock(),dropped=0,down={},up={},held={},header=ok and header or ("EasyCast "..version.." · settings unavailable")}
     observing=true
     if primary then
-        capture.primary={serial=0,held={},post={}}
+        capture.primary={serial=0,held={},post={},step=1}
+        drawGuide(capture.primary)
+        guide:Show()
         primaryPaused=true
         hint:Hide()
         syncWorld();syncPortraits()
-        U.say(L("Links/Rechts · 60 s · EC-Zauber pausiert · /ec report","Left/right · 60 s · EC spells paused · /ec report"))
+        U.say(L("Links/Rechts · 90 s · EC-Zauber pausiert · /ec report","Left/right · 90 s · EC spells paused · /ec report"))
     else
         U.say(version.." · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 60 s · /ec report","Recording 60 s · /ec report"))
     end
@@ -817,7 +933,7 @@ local function debugToggle(silent,mouseView,primary)
             if not pcall(primaryFrame) and not capture.warned then
                 capture.warned=true;record("Frame sample unavailable")
             end
-            if elapsed>=60 then stopDebug("timeout") end
+            if elapsed>=guideSeconds then stopDebug("timeout") end
             return
         end
         if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
@@ -835,6 +951,7 @@ local function debugToggle(silent,mouseView,primary)
     end
     if primary then
         for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_STARTED_MOVING","PLAYER_STOPPED_MOVING",
+            "PLAYER_STARTED_LOOKING","PLAYER_STOPPED_LOOKING","PLAYER_STARTED_TURNING","PLAYER_STOPPED_TURNING",
             "GOSSIP_SHOW","MERCHANT_SHOW","QUEST_GREETING","QUEST_DETAIL","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED"}) do
             local registered,accepted=pcall(observer.RegisterEvent,observer,event)
             if not registered or accepted==false then record("Unavailable: "..event) end
@@ -1112,6 +1229,15 @@ U.login(function()
         if msg=="primary" then
             if observing and not capture.primary then stopDebug("switch") end
             debugToggle(true,false,true)
+        elseif msg=="back" then
+            local t=observing and capture.primary
+            if not t then return U.say(L("Zuerst /ec primary starten.","Start /ec primary first.")) end
+            if next(t.held) then return U.say(L("Erst die Maustasten loslassen.","Release the mouse buttons first.")) end
+            if t.step>1 then
+                t.step=t.step-1
+                record("UNDO STEP "..t.step)
+                drawGuide(t)
+            end
         elseif msg=="mouse" then
             if observing and capture.primary then stopDebug("switch") end
             if observing and not capture.mouseView then
