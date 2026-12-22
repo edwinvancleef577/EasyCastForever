@@ -98,11 +98,31 @@ function U.small(f,s,x,y,w,c,align)
 end
 local off={.19,.166,.126}
 function U.active(b,on)
+    if b.easyNative then
+        if on then b:LockHighlight() else b:UnlockHighlight() end
+        b.text:SetTextColor(unpack(on and U.gold or U.ivory))
+        return
+    end
     U.color(b.edge,on and {.51,.72,.36} or brass)
     U.color(b.inside,on and {.09,.239,.132} or off)
     b.text:SetTextColor(unpack(on and {.80,1,.69} or ivory))
 end
-function U.button(p,s,x,y,w,h,fn)
+function U.button(p,s,x,y,w,h,fn,flat)
+    if not flat and PortraitFrameMixin then
+        local ok,b=pcall(CreateFrame,"Button",nil,p,s=="X" and "UIPanelCloseButtonNoScripts" or "UIPanelButtonTemplate")
+        if ok and b and s~="X" then b:SetText(s=="" and " " or s) end
+        if ok and b and (s=="X" or b:GetFontString()) then
+            b:SetSize(w,h);b:SetPoint("TOPLEFT",x,-y)
+            if s~="X" then
+                b.easyNative=true
+                b.text=b:GetFontString()
+                b.text:SetWordWrap(false)
+                b.text:SetText(s)
+            end
+            if fn then b:SetScript("OnClick",fn) end
+            return b
+        elseif ok and b then b:Hide() end
+    end
     local b=CreateFrame("Button",nil,p)
     b:SetSize(w,h);b:SetPoint("TOPLEFT",x,-y)
     U.skin(b,brass,off)
@@ -127,7 +147,18 @@ function U.reset()
     U.say(L("Positionen zurückgesetzt.","Positions reset."))
 end
 function U.window(db,id,title,w,h,x,y,icon)
-    local f=CreateFrame("Frame",nil,UIParent)
+    local f
+    if PortraitFrameMixin then
+        local ok,frame=pcall(CreateFrame,"Frame",nil,UIParent,"PortraitFrameTemplateNoCloseButton")
+        if ok and frame then
+            if frame.SetTitle and frame.SetPortraitTextureRaw then
+                f=frame;f.easyNative=true
+                f:SetTitle(title);f:SetPortraitTextureRaw(icon or 134400)
+                if f.SetTitleOffsets then f:SetTitleOffsets(57,-46) end
+            else frame:Hide() end
+        end
+    end
+    f=f or CreateFrame("Frame",nil,UIParent)
     f:SetSize(w,h);f:SetMovable(true);f:SetClampedToScreen(true)
     local function home()
         db[id]=nil
@@ -138,16 +169,18 @@ function U.window(db,id,title,w,h,x,y,icon)
     if pos and type(pos[1])=="number" and type(pos[2])=="number" then
         f:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",pos[1],pos[2])
     else home() end
-    U.skin(f,{.60,.48,.28},{.065,.067,.062,.98})
+    if not f.easyNative then U.skin(f,{.60,.48,.28},{.065,.067,.062,.98}) end
     local bar=CreateFrame("Frame",nil,f);f.bar=bar
     bar:SetPoint("TOPLEFT",2,-2);bar:SetPoint("TOPRIGHT",-2,-2)
     bar:SetHeight(31);bar:EnableMouse(true)
-    U.fill(bar,{.16,.135,.10})
-    local trim=bar:CreateTexture(nil,"BORDER")
-    trim:SetPoint("BOTTOMLEFT");trim:SetPoint("BOTTOMRIGHT");trim:SetHeight(1)
-    U.color(trim,brass)
-    if icon then U.icon(bar,icon,4,3,25) end
-    U.label(bar,title,icon and 35 or 9,8,w-(icon and 42 or 15),gold)
+    if f.easyNative then
+        bar:SetFrameLevel(f:GetFrameLevel()+520)
+    else
+        U.fill(bar,{.16,.135,.10})
+        U.line(bar,0,30,w-4,1,brass)
+        if icon then U.icon(bar,icon,4,3,25) end
+        f.easyTitle=U.label(bar,title,icon and 35 or 9,8,w-80,gold)
+    end
     bar:RegisterForDrag("LeftButton")
     local moving
     local function stop()
@@ -159,7 +192,7 @@ function U.window(db,id,title,w,h,x,y,icon)
             f:ClearAllPoints();f:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",left,top)
         end
     end
-    bar:SetScript("OnDragStart",function() if not U.lock() then f:StartMoving();moving=true end end)
+    bar:SetScript("OnDragStart",function() if not f.easyLocked and not U.lock() then f:StartMoving();moving=true end end)
     bar:SetScript("OnDragStop",stop)
     bar:RegisterEvent("PLAYER_REGEN_ENABLED");bar:SetScript("OnEvent",stop)
     return f
@@ -216,8 +249,8 @@ function U.spell(id)
 end
 function U.cursor(items)
     local kind,a,_,id=GetCursorInfo()
-    if kind=="spell" and type(id)=="number" and id>0 and U.spell(id) then return "spell",id end
-    if items and kind=="item" and type(a)=="number" and a>0 then return "item",a end
+    if kind=="spell" and not U.private(id) and type(id)=="number" and id>0 then return "spell",id end
+    if items and kind=="item" and not U.private(a) and type(a)=="number" and a>0 then return "item",a end
     U.say(items and L("Zauber aus dem Buch oder Item aus dem Rucksack ziehen.","Drag a spell from your spellbook or an item from your bags.") or L("Zauber direkt aus dem Zauberbuch ziehen.","Drag a spell directly from your spellbook."))
 end
 function U.tooltip(b,entry)
@@ -239,7 +272,9 @@ end
 -- A single open menu per add-on. All entries use the same local theme.
 function U.dropdown(parent,x,y,w,items,choose)
     local list=CreateFrame("Frame",nil,parent)
-    list:SetSize(w,4+25*#items);list:SetPoint("TOPLEFT",x,-y-26)
+    list:SetSize(w,4+25*#items)
+    if y>360 then list:SetPoint("BOTTOMLEFT",parent,"TOPLEFT",x,-y)
+    else list:SetPoint("TOPLEFT",x,-y-26) end
     list:SetFrameLevel(parent:GetFrameLevel()+15);list:EnableMouse(true)
     U.skin(list);list:Hide()
     local toggle=U.button(parent,"",x,y,w,26,function() list:SetShown(not list:IsShown()) end)
