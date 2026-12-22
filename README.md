@@ -2,7 +2,7 @@
 
 Bind spells to five mouse buttons and both wheel directions for friendly and hostile units separately.
 
-**0.3.3-alpha · Interface 16001 · VanCleef**
+**0.3.4-alpha · Interface 16001 · VanCleef**
 Tested with simulated Lua events. In-game verification is pending.
 
 ## Installation
@@ -22,6 +22,9 @@ Open `/ec` outside combat and drag a spell from your spellbook onto a binding. R
 - Portraits uses the default player, target, party and pet frames. Previously saved spells apply here, including left and right clicks. Turn Portraits off to release them. Native click-cast spells and macros take precedence.
 - A regular drop uses the highest learned rank when identifiable in the spellbook. Hold Shift **while dropping** to lock that rank. Choose modifiers with the buttons above the list. Existing spell IDs stay saved.
 - World enables middle and 4/5. For older 4/5-only profiles switch World off and on to include middle. **World L/R + key** and **Wheel** are separate opt-ins. Plain left/right in the world stay native. Assigned combinations are reserved globally, even over empty ground. A modified drag can cast on release. Use unmodified clicks for the camera, movement and vendors; bind Shift + wheel to keep ordinary zoom.
+- `/ec options` opens all settings. Switch back to **Bindings** to assign spells. **Friendly: Direct** (default) heals an eligible group member or pet under the cursor without selecting it. **Friendly: Target** requires an eligible friendly mouseover and selected group unit, and casts on the latter. Enemy selection is independent.
+- **WoW tooltip: Cursor** (default) places the normal world unit tooltip at your pointer. Switch to **Default** for the game position. Independent of World and spell hints.
+- For a targeting cursor after pressing a heal key, set Forever > Options > Combat > Self Cast to None. Click your character with the cursor. EasyCast does not modify this setting.
 - **Enemy: Direct** casts on the hostile mouseover. **Enemy: Target** requires a hostile mouseover and a living selected enemy; the selected enemy receives the spell, even when hovering a different enemy. Portraits use their own unit.
 - The horizontal hint uses green/red edges, a cooldown sweep with remaining time where available, and range/resource warnings. It does not recolor character models. Check the target indicator. `/ec test` shows a 60-second checklist with **real casts** enabled. Finish with `/ec report`.
 - **Self-cast** (off by default): choose Shift, Ctrl or Alt. This opens that modifier's bindings. Drag a heal to Friendly → Middle, then hold only that modifier and click middle over the ground. Keep the modifier pressed through release. Self-cast directly targets you, even over enemies. It does not need your model to be mouse-targetable. Hostile bindings on that modifier stay saved; portraits and other modifier combinations retain normal behavior.
@@ -51,6 +54,9 @@ Die Alpha wurde in Lua simuliert. Der Spieltest steht noch aus. Spiel beenden, e
 - „Porträts“ nutzt die WoW-Standardrahmen für dich, dein Ziel, die Gruppe und Begleiter. Vorhandene Belegungen gelten dort auch für Links- und Rechtsklick. Abschalten gibt sie wieder frei. Zauber und Makros der WoW-Klickbelegung haben Vorrang.
 - Normal ablegen: höchster erlernter Rang, sofern im Zauberbuch erkennbar. Shift **beim Ablegen** fixiert den Rang. Zusatztasten über die Knöpfe oberhalb der Liste auswählen. Gespeicherte Zauber-IDs bleiben erhalten.
 - Welt aktiviert Mitte und 4/5. Bei alten 4/5-Profilen einmal aus- und einschalten. **Welt L/R + Taste** und **Mausrad** sind getrennt zuschaltbar. Links/Rechts ohne Zusatz bleiben in der Welt bei WoW. Belegte Kombinationen sind global reserviert, auch über leerem Boden. Ziehen mit Zusatz kann beim Loslassen zaubern. Kamera, Laufen und Händler ohne Zusatz bedienen. Shift + Rad lässt den normalen Zoom frei.
+- `/ec options` öffnet alle Optionen. Zauber unter **Belegung** zuweisen. **Freundlich: Direkt** (Standard) heilt ein Gruppenmitglied oder einen Begleiter unter der Maus ohne Zielwechsel. **Freundlich: Auswahl** benötigt ein gültiges freundliches Gruppenziel unter der Maus und wirkt auf das ausgewählte Gruppenziel. Die Gegnerwahl bleibt unabhängig.
+- **WoW-Tooltip: Maus** (Standard) zeigt den normalen Einheitentooltip am Mauszeiger. **Standard** gibt die Position an WoW zurück. Unabhängig von Welt und Zauberhinweisen.
+- Für den Heilcursor in Forever unter Optionen > Kampf **Self Cast: None** wählen. Heilzauber per Taste wählen, dann auf die eigene Figur klicken. EasyCast ändert diese Einstellung nicht.
 - **Feind: Direkt** trifft den Gegner unter der Maus. **Feind: Auswahl** benötigt ein feindliches Mausziel und einen lebenden ausgewählten Gegner. Der Zauber trifft den ausgewählten Gegner, auch wenn ein anderer unter der Maus steht. Auf Porträts gilt deren Einheit.
 - Der horizontale Hinweis hat grüne/rote Ränder, Abklinguhr, Restzeit und Hinweise zu Distanz und Ressourcen, soweit verfügbar. Die Spielfiguren selbst werden nicht eingefärbt. `/ec test` zeigt 60 Sekunden lang die Testschritte mit **aktiven Zaubern**. Mit `/ec report` abschließen.
 - **Selbstzauber** (standardmäßig aus): Wähle Shift, Strg oder Alt. Der Editor zeigt dann die passende Belegung. Lege eine Heilung unter Freundlich → Mitte ab. Halte beim Mittelklick auf freien Boden nur diese Zusatztaste bis nach dem Loslassen gedrückt. Die Heilung gilt dir, auch über Gegnern und wenn der Client deine Figur nicht als Mausziel meldet. Feindliche Belegungen bleiben gespeichert. Porträts und andere Tastenkombinationen funktionieren wie bisher.

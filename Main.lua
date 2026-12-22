@@ -4,7 +4,8 @@ local mods={"","SHIFT-","CTRL-","ALT-","CTRL-SHIFT-","ALT-SHIFT-","ALT-CTRL-","A
 local buttons={"LeftButton","RightButton","MiddleButton","Button4","Button5","WheelUp","WheelDown"}
 local input={"BUTTON1","BUTTON2","BUTTON3","BUTTON4","BUTTON5","MOUSEWHEELUP","MOUSEWHEELDOWN"}
 local labels={L("Links","Left"),L("Rechts","Right"),L("Mitte","Middle"),L("Maus 4","Mouse 4"),L("Maus 5","Mouse 5"),L("Rad hoch","Wheel up"),L("Rad runter","Wheel down")}
-local primaryMode,wheelMode,enemyMode
+local primaryMode,wheelMode,enemyMode,friendlyMode,tipMode
+local bindingsPage,optionsPage,showTab,foreverStatus
 local db,menu,world,hint,undo,notice,counter,mode,togglePortraits,toggleTips,revert
 local rows,keys,hints={},{},{}
 local icon=U.media.."Icon"
@@ -14,6 +15,9 @@ local selfKeys={"none","SHIFT-","CTRL-","ALT-"}
 local selfLabels={L("Aus","Off"),"Shift",L("Strg","Ctrl"),"Alt"}
 local function selfMode(p)
     return p~="" and p==db.selfModifier
+end
+local function usesSelection(kind)
+    return (kind=="harm" and db.selectedEnemy) or (kind=="help" and db.selectedFriendly)
 end
 local function key(i) return mods[mi]..buttons[i] end
 -- Keep the dropped ID as the stable, language-independent choice. Never
@@ -107,7 +111,9 @@ local worldGuard=[[
         else side="harm" end
     elseif PlayerCanAssist("mouseover") and
         (UnitPlayerOrPetInParty("mouseover") or UnitPlayerOrPetInRaid("mouseover")) then
-        side="help"
+        if self:GetAttribute("ec-selected-help") and not (UnitExists("target") and PlayerCanAssist("target")
+            and (UnitPlayerOrPetInParty("target") or UnitPlayerOrPetInRaid("target"))) then why="select-friendly"
+        else side="help" end
     else why="not-group" end
     local action=side and mod..side
     local route=side and side..index
@@ -170,8 +176,10 @@ local function syncWorld()
     for _,p in ipairs(mods) do
         local wb=worldButtons[p]
         wb:SetAttribute("ec-selected",db.selectedEnemy or nil)
+        wb:SetAttribute("ec-selected-help",db.selectedFriendly or nil)
         for i=1,7 do
             wb:SetAttribute("*unit-harm"..i,db.selectedEnemy and "target" or "mouseover")
+            wb:SetAttribute("*unit-help"..i,db.selectedFriendly and "target" or "mouseover")
             worldButtons[p]:SetAttribute("ecpress-"..buttons[i],nil)
             local dest=worldBinding(p,i)
             if dest then SetOverrideBindingClick(world,false,p..input[i],dest:GetName(),buttons[i]) end
@@ -324,6 +332,8 @@ local function disposition(u,isWorld,p)
     end
     if UnitCanAssist("player",u) then
         if isWorld and not (UnitPlayerOrPetInParty(u) or UnitPlayerOrPetInRaid(u)) then return nil,"group" end
+        if isWorld and db.selectedFriendly and not (UnitExists("target") and UnitCanAssist("player","target")
+            and (UnitPlayerOrPetInParty("target") or UnitPlayerOrPetInRaid("target"))) then return nil,"select-friendly" end
         return "friendly","help"
     end
 end
@@ -346,7 +356,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.3"
+local version="0.3.4"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -398,7 +408,7 @@ local function setupLog()
     if type(toc)~="string" or not toc:match("^%d+%.%d+%.%d+[%w%.%-]*$") then toc="?" end
     local header={"EasyCast Forever  Lua="..version.."  TOC="..toc,
         mode.text:GetText().."  "..selfMenu.text:GetText().."  "..togglePortraits.text:GetText().."  secure="..flag(worldOK),
-        "Modified L/R="..flag(not not db.modifiedClicks).." Wheel="..flag(not not db.wheel).." Selected enemy="..flag(not not db.selectedEnemy),
+        "Modified L/R="..flag(not not db.modifiedClicks).." Wheel="..flag(not not db.wheel).." Selected enemy="..flag(not not db.selectedEnemy).." Selected friendly="..flag(not not db.selectedFriendly),
         "FRAME: native 0=none 1=spell 2=macro 3=interaction 4=pet. mask=1: EC handles unbound primary.",
         "Bindings: spell IDs, '-' = none, active = current WoW binding",
         "Mouse = observed input; EC = secure button; SENT/START/SUCCEEDED = client events"}
@@ -810,7 +820,7 @@ local function debugClick(event,button)
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
     record(bindingLine(p,i))
     local group,kind=disposition(u,not b,p)
-    if kind=="self" then u="player" elseif not b and kind=="harm" and db.selectedEnemy then u="target" end
+    if kind=="self" then u="player" elseif not b and usesSelection(kind) then u="target" end
     local status
     if b then
         if i<=2 then
@@ -829,7 +839,7 @@ local function debugClick(event,button)
         status=L("Selbstzauber unbelegt","No self-cast binding")
     end
     if not status and not group then
-        status=kind=="select" and L("Gegner wählen","Select enemy") or kind=="group" and L("Nicht in Gruppe","Outside group") or L("Kein Ziel","No unit")
+        status=kind=="select-friendly" and L("Gruppenziel wählen","Select a group member") or kind=="select" and L("Gegner wählen","Select enemy") or kind=="group" and L("Nicht in Gruppe","Outside group") or L("Kein Ziel","No unit")
     end
     if not status then
         local route=b and b:GetAttribute(p:lower()..kind.."button"..i) or (not b and kind..i)
@@ -1331,6 +1341,76 @@ local function debugToggle(silent,mouseView,primary,usePad)
         end
     else reportState(true) end
 end
+-- Only reposition the default world-unit tooltip. Keep the client's owner,
+-- contents and fade logic. Never claim item, spell or unit-frame tooltips.
+local movedInfo
+local function worldTooltip()
+    local t=GameTooltip
+    if not t or not t:IsShown() or (t.IsForbidden and t:IsForbidden()) then return end
+    local info=safeRead(t.GetPrimaryTooltipInfo,t)
+    if field(info,"getterName")~="GetWorldCursor" then return end
+    local kind=field(field(info,"tooltipData"),"type")
+    if kind~=(Enum and Enum.TooltipDataType and Enum.TooltipDataType.Unit or 2) then return end
+    return info
+end
+local function placeWorldTip()
+    if not db.cursorTip and not movedInfo then return end
+    local info=worldTooltip()
+    local t=GameTooltip
+    if not info then movedInfo=nil;return end
+    if not db.cursorTip then
+        local restore=movedInfo==info
+        movedInfo=nil
+        if restore and GameTooltip_SetDefaultAnchor then t:ClearAllPoints();GameTooltip_SetDefaultAnchor(t,UIParent) end
+        return
+    end
+    if not field(info,"fadeOut") then movedInfo=nil;return end
+    if movedInfo==info and t.GetAnchorType and t:GetAnchorType()=="ANCHOR_CURSOR" then return end
+    if t.SetAnchorType then
+        t:SetAnchorType("ANCHOR_CURSOR")
+    else
+        local x,y=GetCursorPosition()
+        local scale=t:GetEffectiveScale()
+        local v=y>UIParent:GetHeight()*UIParent:GetEffectiveScale()/2 and "TOP" or "BOTTOM"
+        local h=x>UIParent:GetWidth()*UIParent:GetEffectiveScale()/2 and "RIGHT" or "LEFT"
+        t:ClearAllPoints()
+        t:SetPoint(v..h,UIParent,"BOTTOMLEFT",x/scale+(h=="LEFT" and 16 or -16),y/scale+(v=="TOP" and -20 or 20))
+    end
+    movedInfo=info
+end
+local function placeHints(w,h)
+    local x,y=GetCursorPosition();local scale=UIParent:GetEffectiveScale()
+    x,y=x/scale,y/scale
+    local left,bottom=x+16,y+22
+    if db.cursorTip and movedInfo and GameTooltip:IsShown() then
+        -- Prefer the opposite side of the cursor; flip near screen edges.
+        local t=GameTooltip
+        local ratio=(safeRead(t.GetEffectiveScale,t) or scale)/scale
+        local low,high=safeRead(t.GetBottom,t),safeRead(t.GetTop,t)
+        local below=math.min(y-18,(low or y/ratio)*ratio-6)-h
+        local above=math.max(y+22,(high or y/ratio)*ratio+6)
+        bottom=below>=4 and below or above
+        if bottom+h>UIParent:GetHeight() and high and low then
+            local l,r=safeRead(t.GetLeft,t),safeRead(t.GetRight,t)
+            if l and r then left=l*ratio>w+10 and l*ratio-w-8 or r*ratio+8 end
+            bottom=y+22
+        end
+        if left+w>UIParent:GetWidth() then left=x-w-16 end
+    end
+    hint:ClearAllPoints();hint:SetPoint("BOTTOMLEFT",UIParent,"BOTTOMLEFT",left,bottom)
+end
+local function updateForeverStatus()
+    local auto=safeRead(GetCVarBool,"autoSelfCast")
+    if auto==nil and C_CVar then auto=safeRead(C_CVar.GetCVarBool,"autoSelfCast") end
+    local key=safeRead(GetModifiedClick,"SELFCAST")
+    local state=L("Unbekannt","Unknown")
+    if auto~=nil and type(key)=="string" then
+        if key=="NONE" then state=auto and L("Automatisch","Auto") or L("Keiner","None")
+        else state=auto and L("Auto + Taste","Auto + key") or L("Taste","Key press") end
+    end
+    foreverStatus:SetText("Forever · Self Cast: "..state)
+end
+
 local function paint()
     local count=0
     for _,r in ipairs(rows) do
@@ -1359,6 +1439,9 @@ local function paint()
     U.active(wheelMode,db.wheel and db.world)
     primaryMode.text:SetText(L("Welt L/R + Taste: ","World L/R + key: ")..(db.modifiedClicks and L("An","On") or L("Aus","Off")))
     wheelMode.text:SetText(db.wheel and L("Mausrad: An","Wheel: On") or L("Mausrad: Aus","Wheel: Off"))
+    friendlyMode.text:SetText(db.selectedFriendly and L("Freundlich: Auswahl","Friendly: Target") or L("Freundlich: Direkt","Friendly: Direct"))
+    tipMode.text:SetText(db.cursorTip and L("WoW-Tooltip: Maus","WoW tooltip: Cursor") or L("WoW-Tooltip: Standard","WoW tooltip: Default"))
+    U.active(tipMode,db.cursorTip);updateForeverStatus()
     enemyMode.text:SetText(db.selectedEnemy and L("Feind: Auswahl","Enemy: Target") or L("Feind: Direkt","Enemy: Direct"))
     for _,b in ipairs(keys) do
         U.active(b,(b.mod=="" and mi==1) or (b.mod~="" and mods[mi]:find(b.mod,1,true)~=nil))
@@ -1406,7 +1489,7 @@ local function edit(r,clear)
     change(r.group,mods[mi],r.index,v)
 end
 local function bindingCell(group,i,x,y)
-    local r=U.button(menu,"",x,y,213,40,nil,true)
+    local r=U.button(bindingsPage,"",x,y,213,40,nil,true)
     r.index=i;r.group=group
     U.line(r,6,5,30,30,{.055,.052,.04},"BORDER")
     r.icon=U.icon(r,nil,7,6,28,true)
@@ -1435,32 +1518,98 @@ local function choose(k)
     paint()
 end
 local function makeMenu()
-    menu=U.window(db,"config","EasyCast",562,584,-281,284,icon)
+    menu=U.window(db,"config","EasyCast",562,524,-281,254,icon)
     menu:EnableMouse(true)
     U.button(menu.bar,"X",529,3,24,24,function() menu:Hide() end)
     counter=U.small(menu.bar,"",382,6,130,U.gold,"RIGHT")
-    U.label(menu,L("Zusatztasten","Modifiers"),17,60,104,U.gold)
+    local function page()
+        local f=CreateFrame("Frame",nil,menu)
+        f:SetPoint("TOPLEFT",0,-28);f:SetSize(562,490)
+        return f
+    end
+    bindingsPage,optionsPage=page(),page()
+    local tabs={}
+    menu.minTabWidth=145;menu.maxTabWidth=145
+    for i,label in ipairs({L("Belegung","Bindings"),L("Optionen","Options")}) do
+        local x=63+(i-1)*150
+        local function click() showTab(i);paint() end
+        if PanelTopTabButtonMixin and PanelTemplates_SelectTab and PanelTemplates_DeselectTab then
+            local ok,b=pcall(CreateFrame,"Button",nil,menu,"PanelTopTabButtonTemplate")
+            if ok and b and b.Text and b.LeftActive then
+                b:SetText(label);b:SetWidth(145);b:SetPoint("TOPLEFT",x,-32)
+                b:SetScript("OnClick",click);b.ecTab=true;tabs[i]=b
+            elseif ok and b then b:Hide() end
+        end
+        if not tabs[i] then tabs[i]=U.button(menu,label,x,34,145,27,click) end
+    end
+    U.line(menu,15,64,532,1,U.brass)
+    showTab=function(index)
+        bindingsPage:SetShown(index==1);optionsPage:SetShown(index==2)
+        counter:SetShown(index==1)
+        for i,b in ipairs(tabs) do
+            if b.ecTab then
+                if i==index then PanelTemplates_SelectTab(b) else PanelTemplates_DeselectTab(b) end
+            else U.active(b,i==index) end
+        end
+    end
+    U.label(bindingsPage,L("Zusatztasten","Modifiers"),17,60,104,U.gold)
     for i,k in ipairs({"","SHIFT","CTRL","ALT"}) do
-        local b=U.button(menu,({L("Ohne","None"),"Shift",L("Strg","Ctrl"),"Alt"})[i],122+(i-1)*107,46,101,28,function() choose(k) end)
+        local b=U.button(bindingsPage,({L("Ohne","None"),"Shift",L("Strg","Ctrl"),"Alt"})[i],122+(i-1)*107,46,101,28,function() choose(k) end)
         b.mod=k;keys[i]=b
     end
-    U.small(menu,L("MAUSTASTE","BUTTON"),17,91,100)
-    U.label(menu,L("Freundlich","Friendly"),122,89,213,U.green)
-    U.label(menu,L("Feindlich","Hostile"),342,89,202,U.red)
+    U.small(bindingsPage,L("MAUSTASTE","BUTTON"),17,91,100)
+    U.label(bindingsPage,L("Freundlich","Friendly"),122,89,213,U.green)
+    U.label(bindingsPage,L("Feindlich","Hostile"),342,89,202,U.red)
     for i,name in ipairs(labels) do
         local y=111+(i-1)*44
-        U.icon(menu,glyph(i),14,y+6,28)
-        U.label(menu,name,49,y+13,71)
+        U.icon(bindingsPage,glyph(i),14,y+6,28)
+        U.label(bindingsPage,name,49,y+13,71)
         bindingCell("friendly",i,122,y);bindingCell("hostile",i,342,y)
     end
-    U.small(menu,L("Zauber ablegen: höchster Rang · Shift beim Ablegen: Rang fixieren · Rechtsklick: löschen","Drop: highest rank · Shift-drop: lock rank · Right-click: clear"),16,426,532)
-    U.line(menu,15,448,532,1,U.brass)
-    togglePortraits=U.button(menu,"",15,457,172,26,function()
+    U.small(bindingsPage,L("Zauber ablegen: höchster Rang · Shift beim Ablegen: Rang fixieren · Rechtsklick: löschen","Drop: highest rank · Shift-drop: lock rank · Right-click: clear"),16,426,532)
+    U.line(bindingsPage,15,448,532,1,U.brass)
+    notice=U.small(bindingsPage,L("Welt: Links/Rechts ohne Zusatz bleiben bei WoW.","World: plain left/right clicks stay with WoW."),16,464,395)
+    revert=U.button(bindingsPage,L("Rückgängig","Undo"),428,457,119,25,function()
+        if undo then change(undo.group,undo.p,undo.i,undo.old,true) end
+    end)
+    local function heading(label,y)
+        U.label(optionsPage,label,17,y,528,U.gold)
+    end
+    heading(L("Eingaben","Controls"),48)
+    heading(L("Zielwahl in der Spielwelt","World targeting"),148)
+    U.small(optionsPage,L("Direkt: Mausziel. Auswahl: gewähltes Ziel derselben Art, auch wenn es ein anderes ist.",
+        "Direct: mouseover. Target: selected unit of the same kind, even if different."),17,206,530)
+    U.small(optionsPage,L("Freundlich: Gruppe und Begleiter. Auf Porträts zählt die angeklickte Einheit.",
+        "Friendly: group and pets. Portrait clicks use the clicked unit."),17,225,530)
+    heading(L("Tooltips","Tooltips"),251)
+    heading(L("Selbstzauber","Self-cast"),315)
+    foreverStatus=U.small(optionsPage,"",290,345,255,U.ivory)
+    U.small(optionsPage,L("EasyCast: Taste halten und die freundliche Weltbelegung benutzen.",
+        "EasyCast: hold the modifier and use its Friendly world binding."),17,377,530)
+    U.small(optionsPage,L("Für den Heilcursor: Forever > Optionen > Kampf > Self Cast: None",
+        "For the healing cursor: Forever > Options > Combat > Self Cast: None"),17,415,530,U.gold)
+    U.small(optionsPage,L("Heilzauber per Taste wählen, dann mit dem Zielcursor auf die eigene Figur klicken.",
+        "Press the heal key, then click your character with the targeting cursor."),17,436,530)
+    U.small(optionsPage,L("EasyCast ändert diese Forever-Einstellung nicht.",
+        "EasyCast leaves this Forever setting unchanged."),17,457,530)
+    friendlyMode=U.button(optionsPage,"",17,171,256,27,function()
+        if U.lock() then return end
+        db.selectedFriendly=not db.selectedFriendly;syncWorld();paint()
+    end)
+    U.tip(friendlyMode,L("Freundliche Weltzauber","Friendly world spells"),
+        L("Direkt heilt das Gruppenmitglied unter der Maus ohne Zielwechsel. Auswahl heilt stattdessen das ausgewählte Gruppenmitglied.",
+          "Direct heals the group member under the pointer without changing targets. Target heals the selected group member instead."))
+    tipMode=U.button(optionsPage,"",289,273,256,27,function()
+        db.cursorTip=not db.cursorTip;pcall(placeWorldTip);paint()
+    end)
+    U.tip(tipMode,L("WoW-Tooltip","WoW tooltip"),L("Name, Stufe und weitere WoW-Infos für Einheiten in der Welt am Mauszeiger anzeigen.",
+        "Show the normal name, level and other world unit information at the cursor."))
+    togglePortraits=U.button(optionsPage,"",289,72,256,27,function()
         if U.lock() then return end
         db.portraitsOff=not db.portraitsOff;syncPortraits();paint()
     end)
-    toggleTips=U.button(menu,"",195,457,172,26,function() db.hideTips=not db.hideTips;paint() end)
-    mode=U.button(menu,"",375,457,172,26,function()
+    toggleTips=U.button(optionsPage,"",17,273,256,27,function() db.hideTips=not db.hideTips;paint() end)
+    mode=U.button(optionsPage,"",17,72,256,27,function()
         if U.lock() then return end
         if not worldOK then return U.say(L("Weltklicks sind hier nicht verfügbar.","World bindings are unavailable.")) end
         db.world=not db.world;db.middle=db.world;syncWorld();paint()
@@ -1476,19 +1625,19 @@ local function makeMenu()
         notice:SetText(not db.world and L("Zum Zaubern Welt aktivieren.","Enable World to cast.")
             or L("Normale Weltklicks bleiben frei.","Unmodified world clicks stay free."))
     end
-    primaryMode=U.button(menu,"",15,489,172,26,function() flip("modifiedClicks") end)
+    primaryMode=U.button(optionsPage,"",17,106,256,27,function() flip("modifiedClicks") end)
     U.tip(primaryMode,L("Welt: Links und Rechts","World: left and right"),
         L("Nur mit Shift, Strg oder Alt. Belegte Kombinationen sind Zaubertasten, auch beim Ziehen. Kamera, Laufen und Händler ohne Zusatztaste benutzen.",
           "Shift, Ctrl or Alt only. Assigned combinations are spell buttons, even on drag. Use plain clicks for camera, movement and vendors."))
-    wheelMode=U.button(menu,"",195,489,172,26,function() flip("wheel") end)
+    wheelMode=U.button(optionsPage,"",289,106,256,27,function() flip("wheel") end)
     U.tip(wheelMode,L("Welt: Mausrad","World: mouse wheel"),
         L("Belegte Richtungen ersetzen den Zoom auch ohne Mausziel. Belege z. B. Shift + Rad, um den normalen Zoom zu behalten.",
           "Bound directions replace zoom even with no mouseover. Assign Shift + wheel to keep normal zoom."))
-    enemyMode=U.button(menu,"",375,489,172,26,function() flip("selectedEnemy") end)
+    enemyMode=U.button(optionsPage,"",289,171,256,27,function() flip("selectedEnemy") end)
     U.tip(enemyMode,L("Feindliche Weltzauber","Hostile world spells"),
         L("Direkt: Gegner unter der Maus. Auswahl: Bei feindlichem Mausziel immer den ausgewählten Gegner treffen, auch wenn ein anderer unter der Maus steht.",
           "Direct: enemy under your pointer. Target: while hovering an enemy, always cast on the selected enemy, even when hovering another."))
-    selfMenu=U.dropdown(menu,15,522,172,selfLabels,function(index)
+    selfMenu=U.dropdown(optionsPage,17,338,256,selfLabels,function(index)
         if U.lock() then return end
         db.selfModifier=selfKeys[index]
         if index~=1 then mi=index end
@@ -1497,11 +1646,8 @@ local function makeMenu()
             L("Unter Freundlich belegen: ","Set a Friendly binding for ")..pretty(mods[mi]))
     end)
     U.tip(selfMenu,L("Selbstzauber","Self-cast"),L("Nur in der Welt: Halte genau diese Taste und klicke mit einer belegten Welttaste. Die passende freundliche Belegung wirkt auf dich, auch über Gegnern.","World only: hold just this modifier and click a bound world input. Its Friendly binding targets you, even over enemies."))
-    U.small(menu,L("Welt: Selbstzauber nutzt nur die freundliche Belegung.","World: self-cast uses only the Friendly binding."),195,530,352)
-    notice=U.small(menu,L("Welt: Links/Rechts ohne Zusatz bleiben bei WoW.","World: plain left/right clicks stay with WoW."),16,558,395)
-    revert=U.button(menu,L("Rückgängig","Undo"),428,552,119,21,function()
-        if undo then change(undo.group,undo.p,undo.i,undo.old,true) end
-    end)
+    showTab(1)
+    menu:HookScript("OnShow",updateForeverStatus)
     paint();menu:Hide()
 end
 local function makeHints()
@@ -1567,7 +1713,7 @@ local function hintsForUnit()
     local u=hover or "mouseover"
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
     local group,kind=disposition(u,not hover,p)
-    local selected=not hover and kind=="harm" and db.selectedEnemy
+    local selected=not hover and usesSelection(kind)
     local unit=kind=="self" and "player" or selected and "target" or u
     local n,warning=0,false
     local function add(i,v,target)
@@ -1589,13 +1735,13 @@ local function hintsForUnit()
     if db.world and db.wheel then
         local side,why=disposition("mouseover",true,p)
         if side and (not hover or why=="self" or safeRead(UnitIsUnit,"mouseover",hover)) then
-            local target=why=="self" and "player" or why=="harm" and db.selectedEnemy and "target" or "mouseover"
+            local target=why=="self" and "player" or usesSelection(why) and "target" or "mouseover"
             for i=6,7 do
                 local v=db.bindings[side][p..buttons[i]]
                 if v and worldBinding(p,i) then
                     add(i,v,target)
                     wheelSelf=why=="self"
-                    wheelSelected=why=="harm" and db.selectedEnemy
+                    wheelSelected=usesSelection(why)
                     group=group or side
                 end
             end
@@ -1615,8 +1761,7 @@ local function hintsForUnit()
     hint:SetSize(w,y0+(note~="" and 17 or 0))
     U.color(hint.edge,group=="friendly" and U.green or U.red)
     hint.mod:ClearAllPoints();hint.mod:SetPoint("TOPLEFT",0,-y0);hint.mod:SetWidth(w);hint.mod:SetText(note)
-    local x,y=GetCursorPosition();local scale=UIParent:GetEffectiveScale()
-    hint:ClearAllPoints();hint:SetPoint("BOTTOMLEFT",UIParent,"BOTTOMLEFT",x/scale+16,y/scale+22)
+    placeHints(w,y0+(note~="" and 17 or 0))
     hint:Show()
 end
 local function startPractice()
@@ -1650,6 +1795,8 @@ local function open()
 end
 U.login(function()
     db=U.profile()
+    if db.selectedFriendly==nil then db.selectedFriendly=false end
+    if db.cursorTip==nil then db.cursorTip=true end
     if db.selfModifier~="SHIFT-" and db.selfModifier~="CTRL-" and db.selfModifier~="ALT-" then db.selfModifier="none" end
     db.bindings=db.bindings or {}
     db.bindings.friendly=db.bindings.friendly or {}
@@ -1663,7 +1810,7 @@ U.login(function()
         function b:ReportInput(phase,button,mod,choice,id)
             if not observing then return end
             record("EC · "..button.." · "..choice.."  "..phase.." binding="..mod.." held="..(self:GetAttribute("ec-held") or "?")
-                .." unit="..(choice=="harm" and db.selectedEnemy and "target" or unit).." spell="..num(id),phase~="DOWN")
+                .." unit="..(usesSelection(choice) and "target" or unit).." spell="..num(id),phase~="DOWN")
         end
         return b
     end
@@ -1738,6 +1885,7 @@ U.login(function()
         ht=ht+dt
         if ht>=.055 then
             ht=0
+            pcall(placeWorldTip)
             if not pcall(hintsForUnit) then hint:Hide() end
         end
     end)
@@ -1799,6 +1947,8 @@ U.login(function()
             if not observing then debugToggle(true) end
         elseif msg=="trace stop" or msg=="record off" then stopDebug("manual")
         elseif msg=="report" then stopDebug("report");showReport()
+        elseif msg=="options" or msg=="bindings" then
+            menu:Show();showTab(msg=="options" and 2 or 1);paint()
         elseif msg=="reset" then U.reset()
         else open() end
     end)
