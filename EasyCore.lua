@@ -113,7 +113,12 @@ function U.button(p,s,x,y,w,h,fn,flat)
         if ok and b and s~="X" then b:SetText(s=="" and " " or s) end
         if ok and b and (s=="X" or b:GetFontString()) then
             b:SetSize(w,h);b:SetPoint("TOPLEFT",x,-y)
-            if s~="X" then
+            -- The native close template has a fixed level (510). Our drag
+            -- strip is higher; place title controls above their actual parent.
+            if p.easyBar then b:SetFrameLevel(p:GetFrameLevel()+2) end
+            if s=="X" then
+                b:EnableMouse(true);b:RegisterForClicks("LeftButtonUp")
+            else
                 b.easyNative=true
                 b.text=b:GetFontString()
                 b.text:SetWordWrap(false)
@@ -146,7 +151,10 @@ function U.reset()
     for _,reset in ipairs(resets) do reset() end
     U.say(L("Positionen zurückgesetzt.","Positions reset."))
 end
-function U.window(db,id,title,w,h,x,y,icon)
+-- Keep distinct, non-overlapping level ranges in a common overlay stratum.
+-- Normal UI dialogs remain below, game tooltips and cursor above.
+local windowLevels={EasyThreatForever=1000,EasyPocketForever=3000,EasyCastForever=7000}
+function U.window(db,id,title,w,h,x,y,icon,slot)
     local f
     if PortraitFrameMixin then
         local ok,frame=pcall(CreateFrame,"Frame",nil,UIParent,"PortraitFrameTemplateNoCloseButton")
@@ -159,6 +167,13 @@ function U.window(db,id,title,w,h,x,y,icon)
         end
     end
     f=f or CreateFrame("Frame",nil,UIParent)
+    local level=(windowLevels[addon] or 1000)+(slot or 0)*800
+    f:SetFrameStrata("FULLSCREEN_DIALOG");f:SetFrameLevel(level)
+    if f.SetToplevel then f:SetToplevel(false) end
+    -- Rebase native children whose XML levels may be absolute.
+    for key,offset in pairs({PortraitContainer=400,NineSlice=500,FrameGlow=505,TitleContainer=510}) do
+        if f[key] then f[key]:SetFrameLevel(level+offset) end
+    end
     f:SetSize(w,h);f:SetMovable(true);f:SetClampedToScreen(true)
     local function home()
         db[id]=nil
@@ -170,9 +185,9 @@ function U.window(db,id,title,w,h,x,y,icon)
         f:SetPoint("TOPLEFT",UIParent,"BOTTOMLEFT",pos[1],pos[2])
     else home() end
     if not f.easyNative then U.skin(f,{.60,.48,.28},{.065,.067,.062,.98}) end
-    local bar=CreateFrame("Frame",nil,f);f.bar=bar
+    local bar=CreateFrame("Frame",nil,f);f.bar=bar;bar.easyBar=true
     bar:SetPoint("TOPLEFT",2,-2);bar:SetPoint("TOPRIGHT",-2,-2)
-    bar:SetHeight(31);bar:EnableMouse(true)
+    bar:SetHeight(26);bar:EnableMouse(true)
     if f.easyNative then
         bar:SetFrameLevel(f:GetFrameLevel()+520)
     else

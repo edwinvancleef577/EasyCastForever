@@ -94,7 +94,10 @@ local worldGuard=[[
     local held=self:GetAttribute("ec-held")
     local side,why
     if not mod or (mod=="none" and (index=="1" or index=="2")) then return false end
-    if self:GetAttribute("unit")=="player" then
+    -- The client can fall back to an unmodified wheel binding when
+    -- an unassigned modifier is held. Do not send a different spell.
+    if wheel and mod=="none" and held and held~="none" then why="modifier-unbound"
+    elseif self:GetAttribute("unit")=="player" then
         if UnitIsDead("player") or UnitIsGhost("player") then why="dead"
         else side="self" end
     elseif not UnitExists("mouseover") then why="no-unit"
@@ -190,6 +193,39 @@ end
 -- OnClick script or write the client's click-casting profile.
 local portraits={}
 local pending=true
+-- SecureUnitButton checks type1/type2 BEFORE resolving helpbutton and
+-- harmbutton. When the client reports None, its default target/menu type
+-- causes an early return. Mask only that inherited type for an EC route.
+-- The empty attribute is Blizzard's ATTRIBUTE_NOOP. Never replace a
+-- custom type, edit the global click profile, or change frames in combat.
+local nativeModes={}
+local function samplePrimary()
+    local api=C_ClickBindings
+    if not (api and api.GetBindingType and MakeModifiers and Enum and Enum.ClickBindingType) then return end
+    local mod=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()):lower()
+    local bits=MakeModifiers()
+    for i=1,2 do
+        local key=mod.."type"..i
+        local typ=api.GetBindingType(buttons[i],bits)
+        if not U.private(typ) and nativeModes[key]~=typ then nativeModes[key]=typ;pending=true end
+    end
+end
+local function syncPrimary(b,owned,p,i)
+    local key=p.."type"..i
+    local current=b:GetAttribute(key)
+    if owned[key] and current~="" then owned[key]=nil end
+    local active=owned[p.."helpbutton"..i] or owned[p.."harmbutton"..i]
+    local mask=active and nativeModes[key]~=nil and nativeModes[key]==Enum.ClickBindingType.None
+    if mask and not owned[key] and current==nil then
+        local inherited=b:GetAttribute(p,"type",tostring(i))
+        if inherited=="target" or inherited=="menu" or inherited=="togglemenu" then
+            b:SetAttribute(key,"")
+            owned[key]=true
+        end
+    elseif not mask and owned[key] then
+        b:SetAttribute(key,nil);owned[key]=nil
+    end
+end
 local function syncPortrait(b)
     if not b or not b.GetAttribute or not b.SetAttribute or (b.IsForbidden and b:IsForbidden()) then return end
     local owned=portraits[b] or {}
@@ -224,15 +260,17 @@ local function syncPortrait(b)
                     owned[key]=nil
                 end
             end
+            if i<=2 then syncPrimary(b,owned,p,i) end
         end
     end
 end
 local function syncPortraits()
     pending=true
     if InCombatLockdown() then return end
+    pcall(samplePrimary)
     pending=false
     syncPortrait(PlayerFrame);syncPortrait(TargetFrame);syncPortrait(PetFrame)
-    if primaryPaused then
+    if primaryPaused or db.portraitsOff then
         -- Include recycled party frames that previously received EC routes.
         for b in pairs(portraits) do syncPortrait(b) end
     end
@@ -247,16 +285,27 @@ local function syncPortraits()
     end
 end
 local function mousePortrait()
-    local b
-    if GetMouseFoci then b=GetMouseFoci()[1] elseif GetMouseFocus then b=GetMouseFocus() end
-    if b and portraits[b] and not (b.IsForbidden and b:IsForbidden()) then return b end
+    -- Health and power bars take mouse motion, but their unit button
+    -- receives clicks. Follow the top focus only, never a covered frame.
+    local list=GetMouseFoci and GetMouseFoci()
+    local f=list and list[1] or (not GetMouseFoci and GetMouseFocus and GetMouseFocus())
+    for depth=1,10 do
+        if not f or U.private(f) or f==UIParent or f==WorldFrame or (f.IsForbidden and f:IsForbidden()) then return end
+        if portraits[f] then return f,depth end
+        if f.IsMouseClickEnabled and f:IsMouseClickEnabled() then return end
+        f=f.GetParent and f:GetParent()
+    end
 end
-local function nativeAction(button)
+local function nativeAction(button,b)
     if not (C_ClickBindings and C_ClickBindings.GetBindingType and MakeModifiers and Enum and Enum.ClickBindingType) then return end
     local typ=C_ClickBindings.GetBindingType(button,MakeModifiers())
     local t=Enum.ClickBindingType
     if typ==t.Spell or typ==t.Macro or typ==t.PetAction then return "WoW" end
-    if typ==t.None and (button=="LeftButton" or button=="RightButton") then return "WoW: None" end
+    if typ==t.None and (button=="LeftButton" or button=="RightButton") and b then
+        local key=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()):lower()
+        local action=b:GetAttribute(key,"type",button=="LeftButton" and "1" or "2")
+        if action=="target" or action=="menu" or action=="togglemenu" then return "WoW: None" end
+    end
     if typ==t.Interaction and C_ClickBindings.GetEffectiveInteractionButton(button,MakeModifiers())~=button then return "WoW: remap" end
 end
 local function disposition(u,isWorld,p)
@@ -294,7 +343,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.0"
+local version="0.3.1"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -347,6 +396,7 @@ local function setupLog()
     local header={"EasyCast Forever  Lua="..version.."  TOC="..toc,
         mode.text:GetText().."  "..selfMenu.text:GetText().."  "..togglePortraits.text:GetText().."  secure="..flag(worldOK),
         "Modified L/R="..flag(not not db.modifiedClicks).." Wheel="..flag(not not db.wheel).." Selected enemy="..flag(not not db.selectedEnemy),
+        "FRAME: native 0=none 1=spell 2=macro 3=interaction 4=pet. mask=1: EC handles unbound primary.",
         "Bindings: spell IDs, '-' = none, active = current WoW binding",
         "Mouse = observed input; EC = secure button; SENT/START/SUCCEEDED = client events"}
     for _,p in ipairs(mods) do
@@ -365,8 +415,8 @@ local function showReport()
     if not reportFrame then
         local w=math.min(780,UIParent:GetWidth()-30)
         local h=math.min(500,UIParent:GetHeight()-30)
-        local f=U.window({},"report",L("EasyCast · Diagnosebericht","EasyCast · Diagnostic report"),w,h,-w/2,h/2,icon)
-        f:SetFrameStrata("DIALOG");f:EnableMouse(true)
+        local f=U.window({},"report",L("EasyCast · Diagnosebericht","EasyCast · Diagnostic report"),w,h,-w/2,h/2,icon,1)
+        f:EnableMouse(true)
         U.button(f.bar,"X",w-33,3,24,24,function() f:Hide() end)
         U.small(f,L("Mausrad zum Scrollen · Strg+A, Strg+C zum Kopieren","Mouse wheel to scroll · Ctrl+A, Ctrl+C to copy"),62,43,w-81,U.gold)
         local scroll=CreateFrame("ScrollFrame",nil,f)
@@ -571,7 +621,7 @@ local function debugClick(event,button)
     if not i then return end
     local totals=event=="GLOBAL_MOUSE_DOWN" and capture.down or capture.up
     totals[i]=(totals[i] or 0)+1
-    local b=mousePortrait()
+    local b,depth=mousePortrait()
     local u=b and b:GetAttribute("unit") or "mouseover"
     if U.private(u) or type(u)~="string" then return end
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
@@ -580,8 +630,17 @@ local function debugClick(event,button)
     if kind=="self" then u="player" elseif not b and kind=="harm" and db.selectedEnemy then u="target" end
     local status
     if b then
-        status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button)
-    elseif i<3 and not worldKey(i,p) then status=L("Nur Porträt","Portrait only")
+        if i<=2 then
+            local k=p:lower()
+            local mode=nativeModes[k.."type"..i]
+            local route=kind and b:GetAttribute(k..kind.."button"..i)
+            record("FRAME "..button.." depth="..depth.." native="..num(mode)
+                .." mask="..flag(not not portraits[b][k.."type"..i])
+                .." route="..(route=="ecf"..(kind or "")..i and "EC" or "-"))
+        end
+        status=db.portraitsOff and L("Porträts aus","Portraits off") or nativeAction(button,b)
+    elseif i<3 and p=="" then status=L("Welt: WoW ohne Zusatz","World: native without modifier")
+    elseif i<3 and not worldKey(i,p) then status=L("Welt L/R + Taste aus","World L/R + key off")
     elseif not db.world or not worldKey(i,p) then status=L("Welt aus","World off")
     elseif selfMode(p) and not db.bindings.friendly[p..button] then
         status=L("Selbstzauber unbelegt","No self-cast binding")
@@ -1097,7 +1156,7 @@ local function paint()
     counter:SetText(count..L(" / 14 belegt"," / 14 bound"))
     U.active(primaryMode,db.modifiedClicks and db.world)
     U.active(wheelMode,db.wheel and db.world)
-    primaryMode.text:SetText(L("Links/Rechts: ","Left/right: ")..(db.modifiedClicks and L("+ Taste","+ key") or L("Porträt","Frames")))
+    primaryMode.text:SetText(L("Welt L/R + Taste: ","World L/R + key: ")..(db.modifiedClicks and L("An","On") or L("Aus","Off")))
     wheelMode.text:SetText(db.wheel and L("Mausrad: An","Wheel: On") or L("Mausrad: Aus","Wheel: Off"))
     enemyMode.text:SetText(db.selectedEnemy and L("Feind: Auswahl","Enemy: Target") or L("Feind: Direkt","Enemy: Direct"))
     for _,b in ipairs(keys) do
@@ -1125,6 +1184,12 @@ local function change(group,p,i,v,restore)
     assign(p,i)
     syncWorld()
     notice:SetText((restore and L("Wiederhergestellt","Restored") or (v and L("Gespeichert","Saved") or L("Entfernt","Removed"))).."  ·  "..(group=="friendly" and L("Freundlich","Friendly") or L("Feindlich","Hostile")).."  ·  "..labels[i].."  ·  "..pretty(p))
+    if i<=2 and v and not restore then
+        if p=="" then notice:SetText(L("Links/Rechts ohne Zusatz: nur auf Porträts.","Plain left/right clicks: portraits only."))
+        elseif not db.world or not db.modifiedClicks then
+            notice:SetText(L("Für die Welt: Welt und Welt L/R + Taste einschalten.","For world casts enable World and World L/R + key."))
+        end
+    end
     paint()
 end
 local function edit(r,clear)
@@ -1165,12 +1230,12 @@ local function choose(k)
     end
     local nextKey=prefix(on("ALT"),on("CTRL"),on("SHIFT"))
     for j,m in ipairs(mods) do if nextKey==m then mi=j;break end end
-    notice:SetText(L("Aktiv im Editor: ","Editing: ")..pretty(nextKey))
+    notice:SetText(nextKey=="" and L("Links/Rechts ohne Zusatz: nur auf Porträts.","Plain left/right clicks: portraits only.") or L("Aktiv im Editor: ","Editing: ")..pretty(nextKey))
     paint()
 end
 local function makeMenu()
     menu=U.window(db,"config","EasyCast",562,584,-281,284,icon)
-    menu:SetFrameStrata("DIALOG");menu:EnableMouse(true)
+    menu:EnableMouse(true)
     U.button(menu.bar,"X",529,3,24,24,function() menu:Hide() end)
     counter=U.small(menu.bar,"",382,6,130,U.gold,"RIGHT")
     U.label(menu,L("Zusatztasten","Modifiers"),17,60,104,U.gold)
@@ -1232,7 +1297,7 @@ local function makeMenu()
     end)
     U.tip(selfMenu,L("Selbstzauber","Self-cast"),L("Nur in der Welt: Halte genau diese Taste und klicke mit einer belegten Welttaste. Die passende freundliche Belegung wirkt auf dich, auch über Gegnern.","World only: hold just this modifier and click a bound world input. Its Friendly binding targets you, even over enemies."))
     U.small(menu,L("Welt: Selbstzauber nutzt nur die freundliche Belegung.","World: self-cast uses only the Friendly binding."),195,530,352)
-    notice=U.small(menu,L("Welt: Mitte, 4/5 · Weitere Eingaben optional","World: middle, 4/5 · Other inputs optional"),16,558,395)
+    notice=U.small(menu,L("Welt: Links/Rechts ohne Zusatz bleiben bei WoW.","World: plain left/right clicks stay with WoW."),16,558,395)
     revert=U.button(menu,L("Rückgängig","Undo"),428,552,119,21,function()
         if undo then change(undo.group,undo.p,undo.i,undo.old,true) end
     end)
@@ -1301,23 +1366,47 @@ local function hintsForUnit()
     local u=hover or "mouseover"
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
     local group,kind=disposition(u,not hover,p)
-    if not group then hint:Hide();return end
     local selected=not hover and kind=="harm" and db.selectedEnemy
     local unit=kind=="self" and "player" or selected and "target" or u
     local n,warning=0,false
-    for i=1,7 do
-        local v=db.bindings[group][p..buttons[i]]
-        local route=hover and i<=5 and portraits[b][p:lower()..(group=="friendly" and "help" or "harm").."button"..i]
-        if v and ((route and not nativeAction(buttons[i])) or (not hover and worldBinding(p,i))) then
-            n=n+1
-            warning=showHint(hints[n],i,resolved(v),unit) or warning
+    local function add(i,v,target)
+        n=n+1
+        warning=showHint(hints[n],i,resolved(v),target) or warning
+    end
+    if group then
+        for i=1,5 do
+            local v=db.bindings[group][p..buttons[i]]
+            local route=hover and portraits[b][p:lower()..kind.."button"..i]
+            if v and ((route and not nativeAction(buttons[i],b)) or (not hover and worldBinding(p,i))) then
+                add(i,v,unit)
+            end
+        end
+    end
+    -- Wheels arrive through override bindings even when the mouse is over
+    -- a unit button. Require a matching live mouseover, not a stale tooltip.
+    local wheelSelf,wheelSelected
+    if db.world and db.wheel then
+        local side,why=disposition("mouseover",true,p)
+        if side and (not hover or why=="self" or safeRead(UnitIsUnit,"mouseover",hover)) then
+            local target=why=="self" and "player" or why=="harm" and db.selectedEnemy and "target" or "mouseover"
+            for i=6,7 do
+                local v=db.bindings[side][p..buttons[i]]
+                if v and worldBinding(p,i) then
+                    add(i,v,target)
+                    wheelSelf=why=="self"
+                    wheelSelected=why=="harm" and db.selectedEnemy
+                    group=group or side
+                end
+            end
         end
     end
     if n==0 then hint:Hide();return end
     for i=n+1,7 do hints[i]:Hide() end
     local note=kind=="self" and selfMenu.text:GetText() or (p~="" and pretty(p) or "")
+    if hover and wheelSelf then note=note..L(" · Rad: Selbst"," · Wheel: Self") end
+    if hover and wheelSelected then note=note..L(" · Rad: Ziel"," · Wheel: Target") end
     if selected then note=note..(p~="" and " · " or "")..L("Gewähltes Ziel","Selected target") end
-    local w=math.max(note~="" and 192 or 0,n*64+9)
+    local w=math.max(note~="" and 226 or 0,n*64+9)
     for i=1,n do
         local c=hints[i];c:ClearAllPoints();c:SetPoint("TOPLEFT",(w-n*64)/2+1+(i-1)*64,-6)
     end
@@ -1340,14 +1429,19 @@ local function startPractice()
         practice.timer=U.small(practice,"",247,14,100,U.gold,"RIGHT")
         U.line(practice,14,34,334,1,U.brass)
         local tasks={
-            L("1  Heilung auf dem eigenen Porträt testen.","1  Try a heal on your own portrait."),
-            L("2  Selbstzauber über einem Gegner testen.","2  Test self-cast over an enemy."),
-            L("3  Optional: Zusatz + Links/Rechts in der Welt.","3  Optional: modifier + left/right in the world."),
-            L("4  Falls belegt: Rad hoch und runter testen.","4  If bound: test wheel up and down."),
-            L("5  Ohne Zusatz: Kamera links/rechts drehen.","5  No modifier: turn camera with left/right."),
+            L("1  Eigenes Porträt: Links, dann Rechts.","1  Your portrait: left, then right click."),
+            L("2  Lebensbalken: beide Klicks wiederholen.","2  Repeat both clicks on your health bar."),
+            L("3  Zaubersymbole auf beiden vergleichen.","3  Compare spell icons on both areas."),
+            L("4  Wenn belegt: Rad auf beiden testen.","4  If bound, try the wheel on both."),
+            "",
             L("/ec report  ·  beenden und Bericht öffnen","/ec report  ·  stop and open report")}
-        for i,v in ipairs(tasks) do U.small(practice,v,14,46+22*(i-1),336,i==6 and U.gold or U.ivory) end
+        for i,v in ipairs(tasks) do
+            local row=U.small(practice,v,14,46+22*(i-1),336,i==6 and U.gold or U.ivory)
+            if i==5 then practice.world=row end
+        end
     end
+    practice.world:SetText(db.world and db.modifiedClicks and L("5  Welt: belegte Zusatztaste + Links/Rechts.","5  World: bound modifier + left/right.")
+        or L("5  Welt L/R + Taste ist aus. Kamera testen.","5  World L/R + key is off. Test camera."))
     practice:Show()
 end
 local function open()
@@ -1406,9 +1500,19 @@ U.login(function()
         pcall(tick.RegisterEvent,tick,event)
     end
     tick:SetScript("OnEvent",function(_,event)
+        if event=="MODIFIER_STATE_CHANGED" then pcall(samplePrimary);return end
         if event=="SPELLS_CHANGED" or event=="SPELL_TEXT_UPDATE" or event=="PLAYER_ENTERING_WORLD" then bookDirty=true end
         pending=true
     end)
+    local function profileChanged()
+        nativeModes={};pending=true
+    end
+    if hooksecurefunc and C_ClickBindings then
+        for _,k in ipairs({"SetProfileByInfo","ResetCurrentProfile"}) do
+            if C_ClickBindings[k] then pcall(hooksecurefunc,C_ClickBindings,k,profileChanged) end
+        end
+    end
+    pcall(tick.RegisterEvent,tick,"MODIFIER_STATE_CHANGED")
     if hooksecurefunc and CompactPartyFrame_Generate then
         hooksecurefunc("CompactPartyFrame_Generate",function() pending=true end)
     end

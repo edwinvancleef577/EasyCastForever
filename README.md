@@ -2,7 +2,7 @@
 
 Bind spells to five mouse buttons and both wheel directions for friendly and hostile units separately.
 
-**0.3.0-alpha · Interface 16001 · VanCleef**
+**0.3.1-alpha · Interface 16001 · VanCleef**
 Tested with simulated Lua events. In-game verification is pending.
 
 ## Installation
@@ -15,11 +15,13 @@ EasyCore is included. No extra downloads or other Easy add-ons are required. Kee
 
 ## First steps
 
+The portrait and its health and power bars use the same unit button. Left and right here use the matching Friendly/Hostile rows unless WoW owns the binding. Wheels follow World + Wheel and the client's actual mouseover, including on portraits. If no unit is reported, only an explicit self-cast wheel assignment can work. Use /ec test to compare the two areas; /ec report includes the native binding type, EC route and focus depth.
+
 Open `/ec` outside combat and drag a spell from your spellbook onto a binding. Right-click removes it. Combine Shift, Ctrl and Alt as needed. Try a heal on your normal player portrait first. Check the recipient and whether your target stays selected.
 
 - Portraits uses the default player, target, party and pet frames. Previously saved spells apply here, including left and right clicks. Turn Portraits off to release them. Native click-cast spells and macros take precedence.
 - A regular drop uses the highest learned rank when identifiable in the spellbook. Hold Shift **while dropping** to lock that rank. Choose modifiers with the buttons above the list. Existing spell IDs stay saved.
-- World enables middle and 4/5. For older 4/5-only profiles switch World off and on to include middle. **Left/right + key** and **Wheel** are separate opt-ins. Plain left/right in the world stay native. Assigned combinations are reserved globally, even over empty ground. A modified drag can cast on release. Use unmodified clicks for the camera, movement and vendors; bind Shift + wheel to keep ordinary zoom.
+- World enables middle and 4/5. For older 4/5-only profiles switch World off and on to include middle. **World L/R + key** and **Wheel** are separate opt-ins. Plain left/right in the world stay native. Assigned combinations are reserved globally, even over empty ground. A modified drag can cast on release. Use unmodified clicks for the camera, movement and vendors; bind Shift + wheel to keep ordinary zoom.
 - **Enemy: Direct** casts on the hostile mouseover. **Enemy: Target** requires a hostile mouseover and a living selected enemy; the selected enemy receives the spell, even when hovering a different enemy. Portraits use their own unit.
 - The horizontal hint uses green/red edges, a cooldown sweep with remaining time where available, and range/resource warnings. It does not recolor character models. Check the target indicator. `/ec test` shows a 60-second checklist with **real casts** enabled. Finish with `/ec report`.
 - **Self-cast** (off by default): choose Shift, Ctrl or Alt. This opens that modifier's bindings. Drag a heal to Friendly → Middle, then hold only that modifier and click middle over the ground. Keep the modifier pressed through release. Self-cast directly targets you, even over enemies. It does not need your model to be mouse-targetable. Hostile bindings on that modifier stay saved; portraits and other modifier combinations retain normal behavior.
@@ -36,6 +38,8 @@ Drag the title bar to move a window. Use `/ec reset` to reset positions only. `/
 
 ## Deutsch
 
+Porträt, Lebens- und Manabalken verwenden dieselbe Einheit. Links und rechts gelten die passenden Zauber für Freund/Feind, sofern WoW die Belegung nicht selbst nutzt. Das Mausrad benötigt Welt und Mausrad und folgt auch auf Porträts dem echten Mausziel. Ohne Mausziel funktioniert nur eine eigene Radbelegung für Selbstzauber. Mit /ec test beide Bereiche vergleichen und /ec report öffnen.
+
 Belege fünf Maustasten und beide Mausradrichtungen getrennt für freundliche und feindliche Einheiten.
 
 Die Alpha wurde in Lua simuliert. Der Spieltest steht noch aus. Spiel beenden, entpackten GitHub-Ordner in `EasyCastForever` umbenennen und direkt in den Forever-Ordner `Interface/AddOns` legen. Groß- und Kleinschreibung beachten. EasyCore ist enthalten.
@@ -44,7 +48,7 @@ Die Alpha wurde in Lua simuliert. Der Spieltest steht noch aus. Spiel beenden, e
 
 - „Porträts“ nutzt die WoW-Standardrahmen für dich, dein Ziel, die Gruppe und Begleiter. Vorhandene Belegungen gelten dort auch für Links- und Rechtsklick. Abschalten gibt sie wieder frei. Zauber und Makros der WoW-Klickbelegung haben Vorrang.
 - Normal ablegen: höchster erlernter Rang, sofern im Zauberbuch erkennbar. Shift **beim Ablegen** fixiert den Rang. Zusatztasten über die Knöpfe oberhalb der Liste auswählen. Gespeicherte Zauber-IDs bleiben erhalten.
-- Welt aktiviert Mitte und 4/5. Bei alten 4/5-Profilen einmal aus- und einschalten. **Links/Rechts + Taste** und **Mausrad** sind getrennt zuschaltbar. Links/Rechts ohne Zusatz bleiben in der Welt bei WoW. Belegte Kombinationen sind global reserviert, auch über leerem Boden. Ziehen mit Zusatz kann beim Loslassen zaubern. Kamera, Laufen und Händler ohne Zusatz bedienen. Shift + Rad lässt den normalen Zoom frei.
+- Welt aktiviert Mitte und 4/5. Bei alten 4/5-Profilen einmal aus- und einschalten. **Welt L/R + Taste** und **Mausrad** sind getrennt zuschaltbar. Links/Rechts ohne Zusatz bleiben in der Welt bei WoW. Belegte Kombinationen sind global reserviert, auch über leerem Boden. Ziehen mit Zusatz kann beim Loslassen zaubern. Kamera, Laufen und Händler ohne Zusatz bedienen. Shift + Rad lässt den normalen Zoom frei.
 - **Feind: Direkt** trifft den Gegner unter der Maus. **Feind: Auswahl** benötigt ein feindliches Mausziel und einen lebenden ausgewählten Gegner. Der Zauber trifft den ausgewählten Gegner, auch wenn ein anderer unter der Maus steht. Auf Porträts gilt deren Einheit.
 - Der horizontale Hinweis hat grüne/rote Ränder, Abklinguhr, Restzeit und Hinweise zu Distanz und Ressourcen, soweit verfügbar. Die Spielfiguren selbst werden nicht eingefärbt. `/ec test` zeigt 60 Sekunden lang die Testschritte mit **aktiven Zaubern**. Mit `/ec report` abschließen.
 - **Selbstzauber** (standardmäßig aus): Wähle Shift, Strg oder Alt. Der Editor zeigt dann die passende Belegung. Lege eine Heilung unter Freundlich → Mitte ab. Halte beim Mittelklick auf freien Boden nur diese Zusatztaste bis nach dem Loslassen gedrückt. Die Heilung gilt dir, auch über Gegnern und wenn der Client deine Figur nicht als Mausziel meldet. Feindliche Belegungen bleiben gespeichert. Porträts und andere Tastenkombinationen funktionieren wie bisher.
