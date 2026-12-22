@@ -120,6 +120,8 @@ local worldGuard=[[
     return route
 ]]
 local worldOK=false
+-- Transient only. A combat transition may defer restoring secure attributes.
+local primaryPaused,restorePending=false,false
 local function worldKey(i) return i>=4 or (i==3 and db.middle) end
 local function setAction(b,route,id)
     b:SetAttribute("*type-"..route,id and "spell" or nil)
@@ -132,7 +134,7 @@ local function assign(p,i)
     setAction(worldButtons[p],"harm"..i,resolved(db.bindings.hostile[k]))
 end
 local function worldBinding(p,i)
-    if not (worldOK and db.world and worldKey(i)) then return end
+    if primaryPaused or not (worldOK and db.world and worldKey(i)) then return end
     local k=p..buttons[i]
     if selfMode(p) then
         if db.bindings.friendly[k] then return selfButton end
@@ -179,7 +181,7 @@ local function syncPortrait(b)
         for i,button in ipairs(buttons) do
             for _,kind in ipairs({"help","harm"}) do
                 local group=kind=="help" and "friendly" or "hostile"
-                local v=not db.portraitsOff and db.bindings[group][mod..button]
+                local v=not primaryPaused and not db.portraitsOff and db.bindings[group][mod..button]
                 local id=v and resolved(v)
                 local key=p..kind.."button"..i
                 local route="ecf"..kind..i
@@ -211,6 +213,10 @@ local function syncPortraits()
     if InCombatLockdown() then return end
     pending=false
     syncPortrait(PlayerFrame);syncPortrait(TargetFrame);syncPortrait(PetFrame)
+    if primaryPaused then
+        -- Include recycled party frames that previously received EC routes.
+        for b in pairs(portraits) do syncPortrait(b) end
+    end
     for i=1,4 do
         local member=PartyFrame and PartyFrame["MemberFrame"..i] or _G["PartyMemberFrame"..i]
         syncPortrait(member)
@@ -265,7 +271,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.2.8"
+local version="0.2.9"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -570,23 +576,194 @@ local function debugClick(event,button)
     end
     record((event=="GLOBAL_MOUSE_DOWN" and "DOWN" or "UP").." · "..u.." · "..p..button.." · "..status..trace..(b and " [portrait]" or " [input]"),true)
 end
+-- Read-only observation of the client's native gestures. Never replay a
+-- click, dispatch a spell, or use these samples as secure action inputs.
+local function primarySample()
+    local x,y=GetCursorPosition()
+    if U.private(x) or U.private(y) or type(x)~="number" or type(y)~="number" then x,y=nil,nil end
+    local guid=safeRead(UnitGUID,"mouseover")
+    local target=safeRead(UnitGUID,"target")
+    local mouse=tag("mouseover")
+    local npc=false
+    if mouse=="friendly" or mouse=="other" then
+        npc=safeRead(UnitIsPlayer,"mouseover")==false and not safeRead(UnitPlayerControlled,"mouseover")
+            and not safeRead(UnitIsUnit,"mouseover","pet")
+    end
+    return {t=clock(),x=x,y=y,guid=guid,target=target,mouse=mouse,npc=npc,
+        focus=safeRead(focusReading) or "?",selection=tag("target"),
+        mod=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown()),
+        cam=safeRead(IsMouselooking),speed=safeRead(GetUnitSpeed,"player")}
+end
+local function primaryWhere(s)
+    if not s then return "?" end
+    return s.mouse..(s.npc and ":npc?" or "").."@"..s.focus
+end
+local function distance(a,b)
+    if a and a.x and b.x then return math.sqrt((a.x-b.x)^2+(a.y-b.y)^2) end
+end
+local function compareID(a,b)
+    if not a or not b then return "?" end
+    return a==b and "same" or "different"
+end
+local function measure(g,s,delta)
+    local d=distance(g.start,s)
+    if d then g.max=math.max(g.max or 0,d) else g.unknown=true end
+    if delta then g.delta=math.max(g.delta or 0,delta) end
+    if s.cam then g.camera=true end
+    if type(s.speed)=="number" then g.moving=g.moving or s.speed>0 end
+    if s.mod~=g.start.mod then g.modified=true end
+    if s.focus~="none" and s.focus~="world" and s.focus~="mouse-plate" and s.focus~="own-plate" then g.ui=true end
+    if g.start.target~=s.target or g.start.selection~=s.selection then g.swap=true end
+    if g.start.guid and s.guid and g.start.guid~=s.guid then g.changed=true end
+end
+local function rounded(v)
+    return v and string.format("%.1f",v) or "?"
+end
+local function primaryEdge(i,down,s,source)
+    local t=capture.primary
+    local other=t.held[3-i]
+    local g=t.held[i]
+    if down then
+        if g and g.released then primaryEdge(i,false,g.released,"poll")
+        elseif g then record(g.key.." missing UP") end
+        t.serial=t.serial+1
+        g={key="#"..t.serial.." "..buttons[i],start=s,pre=t.previous,camera=s.cam}
+        t.held[i]=g
+        if other and not other.released then other.chord=true;g.chord=true end
+        measure(g,s)
+        local age=g.pre and rounded(1000*(s.t-g.pre.t)) or "?"
+        record(g.key.." DOWN/"..source.." pre="..primaryWhere(g.pre).." ageMs="..age
+            .." prePx="..rounded(distance(g.pre,s)).." down="..primaryWhere(s)
+            .." preSelected="..compareID(g.pre and g.pre.guid,g.pre and g.pre.target)
+            .." target="..s.selection.." selected="..compareID(s.guid,s.target)
+            .." mod="..(s.mod=="" and "-" or s.mod).." camera="..flag(s.cam))
+        return
+    end
+    if not g then record(buttons[i].." UP/"..source.." missing DOWN");return end
+    t.held[i]=nil
+    measure(g,s)
+    local ms=math.floor((s.t-g.start.t)*1000000+0.5)/1000
+    local kind=g.chord and "BOTH" or g.modified and "MOD-CHANGE" or g.start.mod~="" and "MOD"
+        or g.ui and "UI" or g.unknown and "UNKNOWN" or g.max>6 and "DRAG"
+        or ms>=150 and "HOLD" or "SHORT"
+    local before=g.pre
+    t.post[i]=g
+    record(g.key.." UP/"..source.." "..kind.." ms="..rounded(ms).." maxPx="..rounded(g.max)
+        .." peakDelta="..rounded(g.delta).." up="..primaryWhere(s)
+        .." down/up="..compareID(g.start.guid,s.guid).." pre/up="..compareID(before and before.guid,s.guid)
+        .." target="..s.selection.." targetChanged="..flag(g.swap or false)
+        .." hoverChanged="..flag(g.changed or false).." camera="..flag(g.camera)
+        .." moving="..flag(g.moving))
+end
+local function primaryFrame()
+    local t=capture.primary
+    local s=primarySample()
+    local held={}
+    for i=1,2 do
+        held[i]=safeRead(IsMouseButtonDown,buttons[i])
+    end
+    -- Global events are authoritative. Poll as a fallback if a world
+    -- binding suppresses them. Handle overlapping presses before releases.
+    for i=1,2 do
+        if held[i] and not t.held[i] then primaryEdge(i,true,s,"poll") end
+    end
+    local delta
+    if next(t.held) and GetCursorDelta then
+        local ok,x,y=pcall(GetCursorDelta)
+        if ok and not U.private(x) and not U.private(y) and type(x)=="number" and type(y)=="number" then
+            delta=math.sqrt(x*x+y*y)
+        end
+    end
+    for i=1,2 do
+        local g=t.held[i]
+        if g then
+            if not g.released then measure(g,s,delta) end
+            if held[i]==false then
+                -- Allow a late GLOBAL_MOUSE_UP to arrive before inferring it.
+                if g.released then primaryEdge(i,false,g.released,"poll") else g.released=s end
+            else g.released=nil end
+        end
+    end
+    for i,g in pairs(t.post) do
+        record(g.key.." AFTER hover="..primaryWhere(s).." target="..s.selection
+            .." pre/target="..compareID(g.pre and g.pre.guid,s.target)
+            .." down/target="..compareID(g.start.guid,s.target).." camera="..flag(s.cam))
+        t.post[i]=nil
+    end
+    t.previous=s
+end
+local function primaryEvent(event,button)
+    local t=capture.primary
+    if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
+        if U.private(button) then return end
+        local i=button=="LeftButton" and 1 or button=="RightButton" and 2
+        if not i then return end
+        local down=event=="GLOBAL_MOUSE_DOWN"
+        local totals=down and capture.down or capture.up
+        totals[i]=(totals[i] or 0)+1
+        primaryEdge(i,down,primarySample(),"event")
+    elseif event=="MODIFIER_STATE_CHANGED" or event=="PLAYER_TARGET_CHANGED" then
+        for _,g in pairs(t.held) do
+            if event=="MODIFIER_STATE_CHANGED" then g.modified=true else g.swap=true end
+        end
+        record(event.." target="..tag("target"))
+    elseif event=="PLAYER_STARTED_MOVING" or event=="PLAYER_STOPPED_MOVING"
+        or event=="GOSSIP_SHOW" or event=="MERCHANT_SHOW" or event=="QUEST_GREETING"
+        or event=="QUEST_DETAIL" or event=="PLAYER_REGEN_DISABLED" or event=="PLAYER_REGEN_ENABLED" then
+        record(event)
+    end
+end
+local function primaryHeader()
+    local lines={"EasyCast Forever "..version.." · PRIMARY · passive · EC spells paused",
+        "SHORT: <150 ms and <=6 px sampled displacement. BOTH takes priority. peakDelta is separate.",
+        "pre/down/up: hover@focus. same/different compare IDs locally; ? = unavailable. Counts: global events only."}
+    for i=1,2 do
+        local a=safeRead(GetBindingAction,"BUTTON"..i,true)
+        local native=i==1 and "CAMERAORSELECTORMOVE" or "TURNORACTION"
+        lines[#lines+1]=buttons[i].."="..(a==native and native or a=="" and "free" or a and "other" or "?")
+    end
+    return table.concat(lines,"\n")
+end
 local function stopDebug(reason)
     if not observing then return end
     if probe then probe:Hide() end
+    local primary=capture.primary
+    if primary then
+        for i=1,2 do
+            local g=primary.held[i]
+            if g and g.released then primaryEdge(i,false,g.released,"poll")
+            elseif g then record(g.key.." incomplete: no UP") end
+        end
+    end
     record("STOP "..reason)
     observing=false
     observer:UnregisterAllEvents()
     observer:SetScript("OnUpdate",nil)
     observer:SetScript("OnEvent",nil)
     local counts={}
-    for i=3,5 do counts[#counts+1]=buttons[i].."="..(capture.down[i] or 0).."/"..(capture.up[i] or 0) end
+    for i=primary and 1 or 3,primary and 2 or 5 do counts[#counts+1]=buttons[i].."="..(capture.down[i] or 0).."/"..(capture.up[i] or 0) end
     EasyCastForeverProfiles.report=capture.header.."\nMouse DOWN/UP: "..table.concat(counts,"  ")
         .."  dropped="..capture.dropped.."\n"..table.concat(capture.lines,"\n")
     lastSelf=nil;capture=nil
+    if primary and reason~="logout" then
+        if InCombatLockdown() then
+            restorePending=true
+            U.say(L("EasyCast pausiert bis zum Kampfende.","EasyCast paused until combat ends."))
+        else
+            primaryPaused=false
+            syncWorld();syncPortraits()
+            U.say(L("EasyCast wieder aktiv.","EasyCast resumed."))
+        end
+    end
     if reason~="logout" then U.say(L("Diagnose gespeichert: /ec report","Diagnostics saved: /ec report")) end
 end
 local function debugEvent(_,event,unit,a,b,c)
     if event=="PLAYER_LOGOUT" then stopDebug("logout");return end
+    if capture.primary then
+        if not pcall(primaryEvent,event,unit) then record(event.." · ?") end
+        if event~="UNIT_SPELLCAST_SENT" and event~="UNIT_SPELLCAST_START" and event~="UNIT_SPELLCAST_SUCCEEDED"
+            and event~="ADDON_ACTION_BLOCKED" and event~="ADDON_ACTION_FORBIDDEN" then return end
+    end
     if event=="GLOBAL_MOUSE_DOWN" or event=="GLOBAL_MOUSE_UP" then
         if not pcall(debugClick,event,unit) then record(event.." · ?",true) end
         reportState(true)
@@ -613,20 +790,36 @@ local function debugEvent(_,event,unit,a,b,c)
         record(event:sub(16).." · "..num(id)..recipient,true)
     end
 end
-local function debugToggle(silent,mouseView)
+local function debugToggle(silent,mouseView,primary)
     if observing then stopDebug("manual");return end
+    if primary and (U.lock() or restorePending) then return end
     if reportFrame then reportFrame:Hide() end
     if menu then menu:Hide() end
     lastSelf=nil
     quiet=silent
     if mouseView then probe=probe or makeProbe();probe:Show() end
-    local ok,header=pcall(setupLog)
+    local ok,header=pcall(primary and primaryHeader or setupLog)
     capture={mouseView=mouseView,marks=0,lines={},start=clock(),dropped=0,down={},up={},held={},header=ok and header or ("EasyCast "..version.." · settings unavailable")}
     observing=true
-    U.say(version.." · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 60 s · /ec report","Recording 60 s · /ec report"))
+    if primary then
+        capture.primary={serial=0,held={},post={}}
+        primaryPaused=true
+        hint:Hide()
+        syncWorld();syncPortraits()
+        U.say(L("Links/Rechts · 60 s · EC-Zauber pausiert · /ec report","Left/right · 60 s · EC spells paused · /ec report"))
+    else
+        U.say(version.." · "..mode.text:GetText().." · "..selfMenu.text:GetText().." · "..L("Diagnose 60 s · /ec report","Recording 60 s · /ec report"))
+    end
     local elapsed,dtState=0,0
     observer:SetScript("OnUpdate",function(_,dt)
         elapsed=elapsed+dt;dtState=dtState+dt
+        if primary then
+            if not pcall(primaryFrame) and not capture.warned then
+                capture.warned=true;record("Frame sample unavailable")
+            end
+            if elapsed>=60 then stopDebug("timeout") end
+            return
+        end
         if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
         if IsMouseButtonDown then pcall(sampleButtons) end
         if dtState>=0.05 then dtState=0;reportState(false) end
@@ -640,7 +833,13 @@ local function debugToggle(silent,mouseView)
         local registered,accepted=pcall(observer.RegisterEvent,observer,event)
         if not registered or accepted==false then record("Unavailable: "..event) end
     end
-    reportState(true)
+    if primary then
+        for _,event in ipairs({"PLAYER_TARGET_CHANGED","PLAYER_STARTED_MOVING","PLAYER_STOPPED_MOVING",
+            "GOSSIP_SHOW","MERCHANT_SHOW","QUEST_GREETING","QUEST_DETAIL","PLAYER_REGEN_DISABLED","PLAYER_REGEN_ENABLED"}) do
+            local registered,accepted=pcall(observer.RegisterEvent,observer,event)
+            if not registered or accepted==false then record("Unavailable: "..event) end
+        end
+    else reportState(true) end
 end
 local function paint()
     local count=0
@@ -801,7 +1000,7 @@ local function makeHints()
     hint.mod=U.small(hint,"",0,37,156,U.gold,"CENTER")
 end
 local function hintsForUnit()
-    if db.hideTips then hint:Hide();return end
+    if primaryPaused or db.hideTips then hint:Hide();return end
     local b=mousePortrait()
     local hover=b and not db.portraitsOff and b:GetAttribute("unit")
     if (b and db.portraitsOff) or (not hover and not db.world) then hint:Hide();return end
@@ -891,6 +1090,13 @@ U.login(function()
         hooksecurefunc("CompactPartyFrame_Generate",function() pending=true end)
     end
     tick:SetScript("OnUpdate",function(_,dt)
+        if restorePending and not InCombatLockdown() then
+            restorePending=false
+            primaryPaused=false
+            syncWorld()
+            pending=true
+            U.say(L("EasyCast wieder aktiv.","EasyCast resumed."))
+        end
         if pending and not InCombatLockdown() then
             if bookDirty then bookDirty=false;refreshSpells() end
             syncPortraits()
@@ -903,7 +1109,11 @@ U.login(function()
     end)
     U.mini(db,"EasyCast",icon,3.54,open,L("Zauberbelegung","Spell bindings"))
     U.commands("EASYCASTFOREVER","ec",function(msg)
-        if msg=="mouse" then
+        if msg=="primary" then
+            if observing and not capture.primary then stopDebug("switch") end
+            debugToggle(true,false,true)
+        elseif msg=="mouse" then
+            if observing and capture.primary then stopDebug("switch") end
             if observing and not capture.mouseView then
                 probe=probe or makeProbe();probe:Show()
                 capture.mouseView=true
