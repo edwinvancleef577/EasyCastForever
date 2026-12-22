@@ -343,7 +343,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="0.3.1"
+local version="0.3.2"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -523,6 +523,55 @@ local function focusReading()
     end
     return table.concat(hits,",")
 end
+-- Read-only comparison: the cursor payload is a UI type, not a unit or
+-- the artwork's Cast/CastError mode. Only a live unit can prove identity.
+local cursorPanel
+local cursorTasks={
+    L("Ohne Zauber auf freien Boden zeigen.","Point at empty ground without a spell."),
+    L("Auf die eigene Figur in der Welt zeigen.","Point at your own character in the world."),
+    L("Zurück auf freien Boden.","Return to empty ground."),
+    L("Jetzt Heilzauber per Taste wählen.","Press the heal hotkey on your WoW bar."),
+    L("Mit Heilcursor auf freien Boden zeigen.","Keep the cast cursor on empty ground."),
+    L("Mit Heilcursor auf die eigene Figur zeigen.","Move the cast cursor onto your character."),
+    L("Wieder auf freien Boden zeigen.","Return to empty ground with the cast cursor."),
+    L("Heilcursor mit Esc beenden. Dann /ec report.","Cancel the cursor with Esc, then /ec report."),
+}
+local function cursorSettings()
+    local enabled=safeRead(GetCVarBool,"enableMouseoverCast")
+    if enabled==nil and C_CVar then enabled=safeRead(C_CVar.GetCVarBool,"enableMouseoverCast") end
+    local modifier=safeRead(GetModifiedClick,"MOUSEOVERCAST")
+    if modifier~="NONE" and modifier~="ALT" and modifier~="SHIFT" and modifier~="CTRL" then modifier="?" end
+    return "enableMouseoverCast="..flag(enabled).." MOUSEOVERCAST="..modifier
+end
+local function spellCursor()
+    local targeting=safeRead(SpellIsTargeting)
+    local id=safeRead(C_Spell and C_Spell.GetTargetSpellID)
+    return targeting,id
+end
+local function makeCursorPanel()
+    local f=CreateFrame("Frame",nil,UIParent)
+    f:SetPoint("TOPRIGHT",UIParent,"TOPRIGHT",-32,-96)
+    f:SetSize(404,174);f:SetFrameStrata("TOOLTIP");f:EnableMouse(false);U.skin(f)
+    U.label(f,L("EasyCast   ·   Eigene Figur","EasyCast   ·   Own character"),14,12,258,U.gold)
+    f.time=U.small(f,"",270,14,119,U.gold,"RIGHT")
+    U.line(f,14,34,376,1,U.brass)
+    f.task=U.label(f,"",14,47,376,U.ivory)
+    f.note=U.small(f,"",14,72,376,U.quiet)
+    f.live=U.small(f,"",14,100,376,U.gold)
+    f.signal=U.small(f,"",14,119,376,U.ivory)
+    U.small(f,L("Keine Mausklicks nötig.   /ec report  ·  Beenden","No mouse clicks needed.   /ec report  ·  Finish"),14,148,376,U.quiet)
+    f:Hide()
+    return f
+end
+local function cursorStep(t,step)
+    t.step=step;t.since=clock();t.sampled=false
+    cursorPanel.task:SetText(cursorTasks[step])
+    cursorPanel.note:SetText(step==4 and L("Wirkt der Zauber sofort, öffne /ec report.","If the heal casts immediately, use /ec report.")
+        or step==8 and L("Der Test ist fertig.","Test complete.")
+        or L("Maus dort ruhig halten, bis der nächste Schritt erscheint.","Hold the cursor still there until the next step."))
+    record("CURSOR STEP "..step.." "..({"plain-ground","plain-model","plain-ground","arm-heal",
+        "aim-ground","aim-model","aim-ground","finish"})[step])
+end
 local function snapshot()
     local own,hover=safeRead(UnitGUID,"player"),safeRead(UnitGUID,"mouseover")
     local same=own and hover and flag(own==hover) or "?"
@@ -534,6 +583,13 @@ local function snapshot()
     local line="focus="..s.place.." mouse="..s.mouse.." sameGUID="..same
         .." playerHighlight="..s.highlight.." tip="..s.tip.." worldCursor="..s.world
         .." target="..tag("target").." camera="..flag(safeRead(IsMouselooking))
+    if capture.cursor then
+        local aim,id=spellCursor()
+        line=line.." targeting="..flag(aim).." aimSpell="..num(id)
+            .." exists="..flag(safeRead(UnitExists,"mouseover"))
+            .." sameUnit="..flag(safeRead(UnitIsUnit,"mouseover","player"))
+            .." assist="..flag(safeRead(UnitCanAssist,"player","mouseover"))
+    end
     -- Names are shown on the local panel only, never on the recorded line.
     if capture.mouseView then
         s.name=safeRead(UnitName,"mouseover")
@@ -604,6 +660,33 @@ local function reportState(force)
         record(state)
     end
     if capture.mouseView then drawProbe(reading) end
+end
+local function cursorTick(t)
+    local step=t.step
+    local now=clock()
+    local aim,id=spellCursor()
+    local active=aim==true or (aim==nil and type(id)=="number" and id>0)
+    local elapsed=now-t.since
+    local left=math.max(0,math.ceil(60-(now-capture.start)))
+    local waiting=step==4 or step==8
+    cursorPanel.time:SetText(step.."/8  ·  "..(waiting and left or math.max(0,math.ceil(4-elapsed))).." s")
+    cursorPanel.live:SetText("SpellIsTargeting: "..flag(aim).."   ·   Spell ID: "..num(id).."   ·   UI: "..(t.ui or "?"))
+    cursorPanel.signal:SetText("Mouseover: "..tag("mouseover").."   ·   Highlight: "..flag(safeRead(UnitHasMouseoverHighlight,"player")))
+    if step==8 then return end
+    if step==4 then
+        if active then cursorStep(t,5) end
+        return
+    end
+    if step>=5 and not active then
+        record("CURSOR targeting ended early; repeat from ground")
+        cursorStep(t,4)
+        return
+    end
+    -- Log a midpoint even if every visible signal remains unchanged.
+    if elapsed>=2 and not t.sampled then
+        t.sampled=true;record("SAMPLE step="..step);reportState(true)
+    end
+    if elapsed>=4 then cursorStep(t,step+1) end
 end
 local function sampleButtons()
     for i=3,5 do
@@ -992,6 +1075,7 @@ local function primaryHeader(usePad)
 end
 local function stopDebug(reason)
     if not observing then return end
+    if cursorPanel then cursorPanel:Hide() end
     if probe then probe:Hide() end
     if practice then practice:Hide() end
     local primary=capture.primary
@@ -1029,6 +1113,12 @@ local function stopDebug(reason)
 end
 local function debugEvent(_,event,unit,a,b,c)
     if event=="PLAYER_LOGOUT" then stopDebug("logout");return end
+    if capture.cursor and event=="CURSOR_CHANGED" then
+        capture.cursor.ui=num(a)
+        record("CURSOR_CHANGED default="..(U.private(unit) and "?" or flag(unit)).." ui="..num(b).."->"..num(a))
+        reportState(false)
+        return
+    end
     if capture.primary then
         if not pcall(primaryEvent,event,unit) then record(event.." · ?") end
         if capture.primary.pad and event=="PLAYER_REGEN_DISABLED" then stopDebug("combat");return end
@@ -1109,7 +1199,11 @@ local function debugToggle(silent,mouseView,primary,usePad)
         end
         if UnitIsUnit and not pcall(sampleSelf) then lastSelf=nil end
         if IsMouseButtonDown then pcall(sampleButtons) end
-        if dtState>=0.05 then dtState=0;reportState(false) end
+        if dtState>=0.05 then
+            dtState=0
+            if capture.cursor then cursorTick(capture.cursor) end
+            reportState(false)
+        end
         if practice and practice:IsShown() then practice.timer:SetText(math.max(0,math.ceil(60-elapsed)).." s") end
         if elapsed>=60 then stopDebug("timeout") end
     end)
@@ -1550,7 +1644,18 @@ U.login(function()
                 record("UNDO STEP "..t.step)
                 drawGuide(t)
             end
+        elseif msg=="cursor" then
+            if observing then stopDebug("switch") end
+            cursorPanel=cursorPanel or makeCursorPanel()
+            debugToggle(true)
+            capture.cursor={}
+            record("CURSOR "..cursorSettings())
+            record("STEP is the requested location, not proof of identity. UI is the cursor payload type.")
+            local ok,accepted=pcall(observer.RegisterEvent,observer,"CURSOR_CHANGED")
+            if not ok or accepted==false then record("Unavailable: CURSOR_CHANGED") end
+            cursorStep(capture.cursor,1);cursorPanel:Show();cursorTick(capture.cursor);reportState(true)
         elseif msg=="mouse" then
+            if observing and capture.cursor then stopDebug("switch") end
             if observing and capture.primary then stopDebug("switch") end
             if observing and not capture.mouseView then
                 probe=probe or makeProbe();probe:Show()
