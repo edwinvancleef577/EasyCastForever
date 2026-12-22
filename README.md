@@ -4,9 +4,17 @@ Heal a party member without losing your enemy target. Assign a heal and an attac
 
 **[Download EasyCast](https://github.com/edwinvancleef577/EasyCastForever/archive/refs/heads/main.zip)** · [Installation](#installation) · [Deutsch](#deutsch) · Interface 16001 · VanCleef
 
+![EasyCast shows mouse buttons and their assigned spells in the Fleeting Plainstrider tooltip](docs/images/EasyCast_1.png)
+
 ## Set up your first click
 
 Open `/ec` outside combat. Drag spells from your spellbook into the **Friendly** and **Hostile** columns of **Bindings**. The slots start empty. You can also bind the mouse wheel, extra mouse buttons and keyboard keys.
+
+In the paladin example below, right-click casts **Flash of Light** on a party member or **Holy Strike** on an enemy. Open **Controls** to choose when a click selects a target first.
+
+| Bindings · Paladin example | Controls · New character defaults |
+| --- | --- |
+| [![Friendly and hostile spell assignments for a paladin](docs/images/EasyCast_2.png)](docs/images/EasyCast_2.png) | [![EasyCast controls for friendly and hostile clicks in and out of combat](docs/images/ec-settings.png)](docs/images/ec-settings.png) |
 
 | New character defaults | Friendly | Hostile |
 | --- | --- | --- |
@@ -15,8 +23,6 @@ Open `/ec` outside combat. Drag spells from your spellbook into the **Friendly**
 | Other world inputs | Mouseover | Prefer the selected enemy |
 
 World clicks, unit frames, modified clicks, the mouse wheel and spell hints start enabled. **Alt** is the self-cast modifier. EasyCast keeps existing profiles and leaves Forever’s own Self Cast setting alone.
-
-![EasyCast Controls with separate friendly and hostile clicks for combat and everyday use](docs/images/ec-settings.png)
 
 ## Spell hints
 
