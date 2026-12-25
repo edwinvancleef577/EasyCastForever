@@ -58,6 +58,8 @@ local function makeButton(name,mouse)
         local action=self:GetAttribute("*type-tap")
         local dispatch=still and self:GetAttribute("ec-down") and self:GetAttribute("ec-ready")
             and ((action=="spell" and self:GetAttribute("*spell-tap"))
+                or (action=="macro" and self:GetAttribute("*macro-tap"))
+                or (action=="pet" and self:GetAttribute("*action-tap"))
                 or (action=="target" and unit=="mouseover" and button=="RightButton"))
         self:SetAttribute("ec-down",nil)
         self:SetAttribute("ec-ready",nil)
@@ -148,7 +150,7 @@ local function controller(db,resolve,suspended,left)
             if not press or press.blocked or press.frames<1 or looking or not current() then return end
             local elapsed=GetTime()-press.time
             if elapsed<=0 or elapsed>=.15 then return end
-            if not selecting and C_Spell and C_Spell.IsSpellInRange then
+            if not selecting and type(spell)=="number" and C_Spell and C_Spell.IsSpellInRange then
                 local ok,inRange=pcall(C_Spell.IsSpellInRange,spell,recipient)
                 if not ok or U.private(inRange) or inRange==false then return end
             end
@@ -204,8 +206,8 @@ local function controller(db,resolve,suspended,left)
         if b:GetAttribute("state-ectap")~="idle" then return end
         b:SetAttribute("ec-friendly",friendly)
         b:SetAttribute("*unit-tap",recipient)
-        b:SetAttribute("*spell-tap",not selecting and spell or nil)
-        b:SetAttribute("*type-tap",selecting and "target" or "spell")
+        U.setAction(b,"tap",not selecting and spell or nil)
+        if selecting then b:SetAttribute("*type-tap","target") end
         U[active.."Unit"]=recipient
         U[active.."Group"]=friendly and "friendly" or "hostile"
         U[active.."Select"]=selecting
@@ -287,8 +289,8 @@ local bindingState=[[
     if not gate or not gate.RegisterAutoHide or not gate.UnregisterAutoHide then return end
     gate:UnregisterAutoHide()
     gate:Hide()
-    if (newstate=="enemy" and self:GetAttribute("*spell-strike"))
-        or (newstate=="ally" and self:GetAttribute("*spell-aid")) then
+    if (newstate=="enemy" and self:GetAttribute("*type-strike"))
+        or (newstate=="ally" and self:GetAttribute("*type-aid")) then
         self:SetBindingClick(false,self:GetAttribute("ec-key"),self:GetName(),self:GetAttribute("ec-mouse"))
     end
 ]]
@@ -307,7 +309,7 @@ local combatClick=[[
     elseif state=="ally" and (not PlayerCanAssist("mouseover") or not
         (UnitPlayerOrPetInParty("mouseover") or UnitPlayerOrPetInRaid("mouseover"))) then why="not-group"
     elseif UnitIsDead("mouseover") then why="dead"
-    elseif self:GetAttribute("*unit-"..action)~="mouseover" or not self:GetAttribute("*spell-"..action) then why="assignment" end
+    elseif self:GetAttribute("*unit-"..action)~="mouseover" or not self:GetAttribute("*type-"..action) then why="assignment" end
     local x,y
     if not why and area and area.GetMousePosition then
         local u,v=area:GetMousePosition()
@@ -355,8 +357,8 @@ local function makeCombat(i,mouse,key)
     b:EnableMouse(false);b:SetSize(1,1);b:SetPoint("TOPLEFT");b:RegisterForClicks("AnyDown","AnyUp")
     b:SetAttribute("useOnKeyDown",false)
     b:SetAttribute("ec-key",key);b:SetAttribute("ec-mouse",mouse)
-    b:SetAttribute("*unit-strike","mouseover");b:SetAttribute("*type-strike","spell")
-    b:SetAttribute("*unit-aid","mouseover");b:SetAttribute("*type-aid","spell")
+    b:SetAttribute("*unit-strike","mouseover")
+    b:SetAttribute("*unit-aid","mouseover")
     local area=CreateFrame("Frame",nil,UIParent,"SecureHandlerStateTemplate")
     area:EnableMouse(false);area:SetAllPoints(UIParent)
     local gate=CreateFrame("Frame",nil,UIParent,"SecureHandlerStateTemplate")
@@ -403,7 +405,7 @@ function U.syncCombat(db,resolve,paused,base)
             if ok then b=frame;combatButtons[i]=b
             else block("setup-error");U.say(L("Kampf-Tipp nicht verfügbar.","Combat taps unavailable.").." "..mouse) end
         end
-        if b then b:SetAttribute("*spell-strike",id);b:SetAttribute("*spell-aid",aid) end
+        if b then U.setAction(b,"strike",id);U.setAction(b,"aid",aid) end
     end
 end
 function U.combatActive(i,group)
@@ -503,7 +505,7 @@ function U.reportCombat(db)
     local results={}
     for i=1,2 do
         local b=combatButtons[i]
-        if b and (b:GetAttribute("*spell-strike") or b:GetAttribute("*spell-aid")) then
+        if b and (b:GetAttribute("*type-strike") or b:GetAttribute("*type-aid")) then
             results[#results+1]="BUTTON"..i.." "..tostring(b:GetAttribute("state-ecfight")).." · "..(b.last or "–")..(b.last=="cancel" and " ("..b.reason..")" or "")
         else results[#results+1]="BUTTON"..i.." "..(preflight[i] or "?").."/"..(allySetup[i] or "?") end
     end
@@ -522,7 +524,7 @@ local function bit(value)
 end
 local function state(i)
     local b=combatButtons[i]
-    if not b or not (query(b.GetAttribute,b,"*spell-strike") or query(b.GetAttribute,b,"*spell-aid")) then return preflight[i] or "unavailable" end
+    if not b or not (query(b.GetAttribute,b,"*type-strike") or query(b.GetAttribute,b,"*type-aid")) then return preflight[i] or "unavailable" end
     local value=query(b.GetAttribute,b,"state-ecfight")
     return (value=="enemy" or value=="ally" or value=="idle") and value or "?"
 end
@@ -545,8 +547,8 @@ function U.fightStart(db,write,binding)
         local b=combatButtons[i]
         local id=b and query(b.GetAttribute,b,"*spell-strike")
         local auto=id and (id==6603 or query(C_Spell and C_Spell.IsAutoAttackSpell,id))
-        write("CONFIG BUTTON"..i.." setup="..(preflight[i] or "?").." spell="..(id or "-").." auto="..bit(auto))
-        write("CONFIG FRIENDLY BUTTON"..i.." setup="..(allySetup[i] or "?").." spell="..(b and query(b.GetAttribute,b,"*spell-aid") or "-"))
+        write("CONFIG BUTTON"..i.." setup="..(preflight[i] or "?").." spell="..U.actionLabel(b,"strike").." auto="..bit(auto))
+        write("CONFIG FRIENDLY BUTTON"..i.." setup="..(allySetup[i] or "?").." spell="..U.actionLabel(b,"aid"))
         if auto then U.say(L("Autoangriff ist kein eindeutiger Zaubertest.","Auto attack can be hard to verify. Test an available spell.")) end
     end
     U.reportCombat(db)

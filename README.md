@@ -1,4 +1,4 @@
-# EasyCast v1.0 for OctoWoW Forever
+# EasyCast v1.2 for OctoWoW Forever
 
 Heal a party member without losing your enemy target. Assign a heal and an attack to the same button. EasyCast uses the friendly or hostile spell when you click a unit in the world or on its frame.
 
@@ -24,7 +24,15 @@ In the paladin example below, right-click casts **Flash of Light** on a party me
 
 World clicks, unit frames, modified clicks, the mouse wheel and spell hints start enabled. **Alt** is the self-cast modifier. EasyCast keeps existing profiles and leaves Forever’s own Self Cast setting alone.
 
+## Select a player or trade
+
+Hold **Ctrl** and left-click a friendly player to select them. Keep Ctrl down and right-click their portrait to open the player menu, then choose **Trade**. Release Ctrl to resume your usual clicks. WoW’s own click bindings still take priority.
+
+To cast with Ctrl+click, open `/ec options` outside combat and set **Override key** to **Shift**, **Alt** or **Off**. Then choose **Ctrl** under **Bindings**. Left and right clicks that include the override key appear dimmed and stay saved. The override also takes priority over self-casting. Middle click, side buttons, the wheel and keyboard shortcuts remain available.
+
 ## Spell hints
+
+Holding the override key hides the spell grid. Loot, equipment comparisons, trade, merchant and spell tooltips take priority automatically, even with a separate grid. Return to a unit to see its spells again.
 
 Open **Bindings** for spell assignments, **Controls** for targeting and **Hints** for the tooltip. Use `/ec hints` to see the icon size, row length and gaps on a sample unit. The preview uses example spells. Adjust icon size, icons per row, spacing and input labels. Choose whether to show inactive inputs and set visibility independently for friendly or hostile units in the world and on portraits. With EasyTooltip and EasyThreat, the native unit text, threat rows and spell grid share one border. Turn off **Attach to tooltip** for a separate grid.
 
@@ -47,7 +55,11 @@ The portrait and its health and power bars use the same unit button. Left and ri
 
 Open `/ec` outside combat and drag a spell onto a binding. Click the X at the right edge of a cell to clear that assignment. Right-click also clears it. Combine Shift, Ctrl and Alt as needed.
 
-Type an unused key such as F6 or NUMPAD1 at the bottom of **Bindings** and click **+ Add key**. You can also use `/ec key F6`. The first custom key fits below the wheel. The arrows page through up to 20 extra keys. WoW bindings take precedence. **×** clears one spell. **–** next to a custom key removes its row. If any modifier still has spells, click **–** again within five seconds to confirm removal of the row and all assignments for that key.
+For a keyboard binding, leave the field empty, click **+ Add key** and press a free key such as F6. Hold Ctrl or Shift while capturing a combination, or select a modifier at the top. Esc cancels. You can also type the key name and press Enter or use `/ec key F6`. The first custom key appears under the wheel. The arrows page through up to 20 extra keys. Enable **World** and hover a unit to use them. If WoW already uses the key, choose another key or modifier.
+
+Drag a saved macro from the macro window, a pet action from your pet bar or a pet spell from the spellbook onto a slot. For **Pet Attack**, summon your pet, click **Pet Attack**, then click a **Hostile** slot. Click the button again to cancel. A macro follows its own targeting instructions. EasyCast remembers its name, so assign it again after renaming it. Put pet bar abilities back on the bar if they show as missing. EasyCast updates protected bindings after combat.
+
+**×** clears one assignment. **–** removes a keyboard row. If the row has any assignments, click **–** again within five seconds to confirm.
 
 - **Unit frames** uses the default player, target, party and pet frames. Previously saved spells apply here, including left and right clicks. Turn **Unit frames** off to release them. Native click-cast spells and macros take precedence.
 - A regular drop uses the highest learned rank when identifiable in the spellbook. Hold Shift **while dropping** to lock that rank. Choose modifiers with the buttons above the list. Existing spell IDs stay saved.
@@ -93,6 +105,12 @@ Drag the title bar to move a window. Use `/ec reset` to reset positions only. `/
 
 ## Deutsch
 
+**Strg** halten und einen freundlichen Spieler mit links auswählen. Mit gedrückter Strg-Taste rechts auf sein Porträt klicken und **Handel** wählen. Nach dem Loslassen gelten wieder die üblichen Belegungen. WoWs eigene Klickbelegungen behalten Vorrang.
+
+Zum Zaubern mit Strg und Mausklick außerhalb des Kampfes unter `/ec options` die **Vorrangtaste** auf **Shift**, **Alt** oder **Aus** stellen. Dann unter **Belegung** die Taste **Strg** wählen. Kombinationen aus der Vorrangtaste und der linken oder rechten Maustaste erscheinen abgedunkelt und bleiben gespeichert. Das gilt auch für Selbstzauber. Mittelklick, Seitentasten, Mausrad und Tastatur bleiben verfügbar.
+
+Solange du die Vorrangtaste hältst, verschwinden die Zauberhinweise. Beute, Ausrüstungsvergleiche, Handel, Händler und Zaubertooltips haben automatisch Vorrang, auch bei separater Anzeige.
+
 Porträt, Lebens- und Manabalken verwenden dieselbe Einheit. Links und rechts gelten die passenden Zauber für Freund/Feind, sofern WoW die Belegung nicht selbst nutzt. Das Mausrad benötigt Welt und Mausrad und folgt auch auf Porträts dem echten Mausziel. Ohne Mausziel funktioniert nur eine eigene Radbelegung für Selbstzauber. Mit /ec test beide Bereiche vergleichen und /ec report öffnen.
 
 Öffne außerhalb des Kampfes `/ec` und ziehe Zauber aus dem Zauberbuch auf die leeren Felder. Du kannst dieselbe Taste für eine Heilung und einen Angriff verwenden.
@@ -109,7 +127,11 @@ Ein Schloss zeigt die Belegung durch WoW an, Pfeile die Entfernung, ein Getränk
 
 Außerhalb des Kampfes `/ec` öffnen und Zauber aus dem Zauberbuch auf die gewünschten Felder ziehen. Das X rechts im Feld oder ein Rechtsklick entfernt nur diese Belegung. Shift, Strg und Alt lassen sich kombinieren.
 
-Unten unter **Belegung** eine freie Taste wie F6 oder NUMPAD1 eingeben und **+ Taste** wählen oder `/ec key F6` verwenden. Die erste Taste steht unter dem Mausrad. Die Pfeile blättern durch bis zu 20 weitere Tasten. WoW-Belegungen haben Vorrang. **×** löscht einen Zauber. **–** neben einer eigenen Taste entfernt die Zeile. Bei belegten Tasten zum Löschen aller zugehörigen Zauber einschließlich Zusatztasten innerhalb von fünf Sekunden erneut auf **–** klicken.
+Unter **Belegung** das Feld leer lassen, auf **+ Taste** klicken und eine freie Taste wie F6 drücken. Für Kombinationen Strg oder Shift halten oder die Zusatztaste oben wählen. Esc bricht ab. Alternativ den Tastennamen eingeben und mit Enter bestätigen oder `/ec key F6` verwenden. Die erste Taste steht unter dem Mausrad. Die Pfeile blättern durch bis zu 20 weitere Tasten. **Welt** aktivieren und auf eine Einheit zeigen. Ist die Taste in WoW belegt, eine andere Taste oder Zusatztaste wählen.
+
+Ein gespeichertes Makro aus dem Makrofenster, eine Pet-Aktion aus der Pet-Leiste oder einen Pet-Zauber aus dem Zauberbuch auf ein Feld ziehen. Für **Pet-Angriff** den Begleiter rufen, auf **Pet-Angriff** klicken und ein **feindliches** Feld wählen. Erneutes Klicken auf den Knopf bricht ab. Makros folgen ihren eigenen Zielregeln. Nach dem Umbenennen das Makro erneut zuweisen. Fehlende Pet-Aktionen wieder auf die Pet-Leiste legen. Geschützte Belegungen werden nach dem Kampf aktualisiert.
+
+**×** löscht eine Belegung. **–** entfernt eine Tastenzeile. Bei belegten Tasten zum Bestätigen innerhalb von fünf Sekunden erneut auf **–** klicken.
 
 - „Porträts“ nutzt die WoW-Standardrahmen für dich, dein Ziel, die Gruppe und Begleiter. Vorhandene Belegungen gelten dort auch für Links- und Rechtsklick. Abschalten gibt sie wieder frei. Zauber und Makros der WoW-Klickbelegung haben Vorrang.
 - Normal ablegen: höchster erlernter Rang, sofern im Zauberbuch erkennbar. Shift **beim Ablegen** fixiert den Rang. Zusatztasten über die Knöpfe oberhalb der Liste auswählen. Gespeicherte Zauber-IDs bleiben erhalten.
