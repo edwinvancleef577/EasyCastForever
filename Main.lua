@@ -407,7 +407,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="1.2"
+local version="1.6"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -2685,7 +2685,9 @@ local function makeMenu()
 end
 local function makeHints()
     hint=U.legend(UIParent,14);hints=hint.cells
-    _G.EasyCastForeverUI={version=1,Refresh=U.refreshHints,Align=U.alignHints,OverrideActive=overrideHeld,HintsBlocked=hintsBlocked,Footprint=function(context)
+    _G.EasyCastForeverUI={version=1,Refresh=U.refreshHints,Align=U.alignHints,OverrideActive=overrideHeld,HintsBlocked=hintsBlocked,
+    HintDefaults=function() return db.legend.size,db.legend.columns end,
+    SampleHints=function(parent) return U.sampleHints(parent,db.legend,glyph) end,Footprint=function(context)
         if hint.attached and hint:IsShown() and (not context or hint.context==context) then return hint.footprint end
     end}
     hint:SetFrameStrata("TOOLTIP");hint:SetClampedToScreen(true);hint:Hide()
@@ -2728,16 +2730,29 @@ end
 local function hintsForUnit()
     hint.attached=false
     local d=db.legend
-    if primaryPaused or db.hideTips or hintsBlocked() then hint:Hide();return end
+    local function hide(reason)
+        hint.hiddenReason=reason;hint:Hide()
+    end
+    if primaryPaused then return hide(L("Pausiert","Paused")) end
+    if db.hideTips then return hide(L("Hinweise aus","Hints disabled")) end
+    local ext=toolip()
+    if hintsBlocked() then
+        if overrideHeld() then return hide(L("Vorrangtaste aktiv","Override key held")) end
+        return hide(L("Anderer Tooltip oder Kompaktansicht","Native tooltip priority or Simple view"))
+    end
     local b=mousePortrait()
     local hover=b and not db.portraitsOff and safeRead(b.GetAttribute,b,"unit")
     if b and not hover and not db.portraitsOff and not U.private(b.unit) then hover=b.unit end
-    if (b and not hover) or (not hover and not db.world) then hint:Hide();return end
+    if b and not hover then return hide(L("Kein aktives Porträt","Unit frame unavailable")) end
+    if not hover and not db.world then return hide(L("Welt aus","World casting disabled")) end
+    if not d.separate and ext and ext.SectionEnabled and safeRead(ext.SectionEnabled,"cast",hover and "portrait" or "world")==false then
+        return hide(L("EasyCast in der /ett Bibliothek hinzufügen","Add EasyCast in the /ett Library"))
+    end
     if not hover then
         local list=safeRead(GetMouseFoci)
         local focus=field(list,1) or safeRead(GetMouseFocus)
         if (focus and focus~=UIParent and focus~=WorldFrame)
-            or (GameTooltip and GameTooltip:IsShown() and not worldTooltip()) then hint:Hide();return end
+            or (GameTooltip and GameTooltip:IsShown() and not worldTooltip()) then return hide(L("Über der Oberfläche","Over the interface")) end
     end
     local u=hover or "mouseover"
     local p=prefix(IsAltKeyDown(),IsControlKeyDown(),IsShiftKeyDown())
@@ -2746,13 +2761,13 @@ local function hintsForUnit()
     -- friendly/dead. The secure action still rejects that selection.
     local blocked=not group and (kind=="select" or kind=="select-friendly")
     if blocked then group=kind=="select" and "hostile" or "friendly" end
-    if not group or d[(hover and "frame" or "world")..group] then hint:Hide();return end
+    if not group then return hide(L("Keine passende Einheit","No eligible unit")) end
+    if d[(hover and "frame" or "world")..group] then return hide(L("Gruppe in /ec hints aus","Group disabled in /ec hints")) end
     -- Empty input markers only help once this side has a spell assigned.
-    if not next(db.bindings[group]) then hint:Hide();return end
+    if not next(db.bindings[group]) then return hide(L("Gruppe ohne Belegung","No bindings for this group")) end
     local selected=not hover and usesSelection(kind)
     local unit=kind=="self" and "player" or selected and "target" or u
     local n,active=0,0
-    local ext=toolip()
     local function add(i,v,target,reason,mod)
         local id=resolved(v)
         local a=v and U.extraAction(v)
@@ -2869,7 +2884,7 @@ local function hintsForUnit()
             end
         end
     end
-    if n==0 then hint:Hide();return end
+    if n==0 then return hide(L("Keine sichtbaren Belegungen","No visible bindings")) end
     local note=kind=="self" and selfMenu.text:GetText() or (p~="" and pretty(p) or "")
     if suggested then note=pretty(suggested) end
     local function append(s) note=note..(note~="" and " · " or "")..s end
@@ -2894,6 +2909,7 @@ local function hintsForUnit()
     U.color(hint.edge,hint.attached and U.brass or group=="friendly" and U.green or U.red)
     placeHints(w,h)
     hint:Show()
+    hint.hiddenReason=nil
     hint.last=hint.context.." "..group.."  "..n.." "..L("Symbole","icons").."  "..active.." "..L("aktiv","active").."  "..note
         .."  "..(hint.attached and L("im Tooltip","attached") or L("separat","separate"))
     if hover then
@@ -3172,6 +3188,7 @@ U.login(function()
             menu:Show();showTab(1);grid.add(msg:sub(5))
         elseif msg=="hints" or msg=="tips" then menu:Show();showTab(3);paint()
         elseif msg=="hover" then
+            if hint.hiddenReason then U.say(L("Ausgeblendet · ","Hidden · ")..hint.hiddenReason) end
             U.say(hint.failure or hint.last or L("Noch kein Hinweis","No hint recorded yet"))
             if hint.last then
                 local inputs={}

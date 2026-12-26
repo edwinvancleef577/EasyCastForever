@@ -17,7 +17,7 @@ function U.hintSettings(db)
     local function limit(k,lo,hi)
         d[k]=math.floor(math.min(hi,math.max(lo,tonumber(d[k]) or defaults[k])))
     end
-    limit("size",16,40);limit("columns",1,7);limit("gap",0,12);limit("label",1,3)
+    limit("size",12,40);limit("columns",1,7);limit("gap",0,12);limit("label",1,3)
     return d
 end
 local function cell(parent)
@@ -50,7 +50,12 @@ local function at(f,point,parent,relative,x,y)
 end
 function U.legend(parent,count,embedded)
     local f=passive(parent)
-    if not embedded then U.skin(f,U.brass,{.026,.038,.06,.96}) end
+    if not embedded then
+        -- Both layers hide inside a unit tooltip. A window skin's extra
+        -- highlight would leave an unwanted line above the first spell.
+        f.edge=U.fill(f,U.brass,"BACKGROUND",-3)
+        f.inside=U.fill(f,{.026,.038,.06,.96},"BACKGROUND",-2,1)
+    end
     f.mod=U.small(f,"",0,0,190,U.gold,"CENTER")
     f.cells={}
     for i=1,count do f.cells[i]=cell(f) end
@@ -60,8 +65,15 @@ function U.legend(parent,count,embedded)
         return c
     end
     function f:layout(d,n,caption,width,limit,split)
-        local size,gap=d.size,d.gap
-        local mouse=math.max(15,math.floor(size*.84))
+        local size,gap,columns=d.size,d.gap,d.columns
+        local api=self.attached and not embedded and _G.EasyToolipAPI
+        if api and api.SectionValue then
+            local ok,n=pcall(api.SectionValue,"cast","size",self.context)
+            if ok and not U.private(n) and type(n)=="number" then size=math.max(12,math.min(40,n)) end
+            ok,n=pcall(api.SectionValue,"cast","columns",self.context)
+            if ok and not U.private(n) and type(n)=="number" then columns=math.floor(math.max(1,math.min(7,n))) end
+        end
+        local mouse=math.min(size,math.max(15,math.floor(size*.84)))
         local label=d.label
         local pair=label==1 and mouse+2 or 0
         local cw=math.max(size+pair,label==2 and 46 or 0)
@@ -70,18 +82,21 @@ function U.legend(parent,count,embedded)
             if self.cells[i].keyboard then cw=math.max(cw,size+43) end
         end
         local ch=size+rowText
-        local cols=math.min(n,d.columns,math.max(1,math.floor((limit-14+gap)/(cw+gap))))
+        local cols=math.min(n,columns,math.max(1,math.floor((limit-14+gap)/(cw+gap))))
         if split==0 then split=nil end
         local first=split and math.ceil(split/cols) or 0
         local rows=first+math.ceil((n-(split or 0))/cols)
         local want=math.max(14+cols*(cw+gap)-gap,caption~="" and math.min(limit,math.max(140,#caption*6+12)) or 0)
         local w=math.max(width or 0,want)
-        local h=12+rows*(ch+gap)-gap+(caption~="" and 16 or 0)
+        -- Only a standalone window needs a margin around the grid.
+        -- The current EasyTooltip manages both edges of an attached row.
+        local pad=self.attached and _G.EasyToolipAPI and _G.EasyToolipAPI.sectionSpacing and 0 or 6
+        local h=2*pad+rows*(ch+gap)-gap+(caption~="" and 16 or 0)
         self:SetSize(w,h)
         self.footprint={w=want,h=h}
         self.mod:SetWidth(w-8);self.mod:SetText(caption);self.mod:SetShown(caption~="")
-        if split then at(self.mod,"TOP",self,"TOP",0,-6-first*(ch+gap))
-        else at(self.mod,"BOTTOM",self,"BOTTOM",0,4) end
+        if split then at(self.mod,"TOP",self,"TOP",0,-pad-first*(ch+gap))
+        else at(self.mod,"BOTTOM",self,"BOTTOM",0,pad==0 and 1 or 4) end
         for i,c in ipairs(self.cells) do
             c:SetShown(i<=n)
             if i<=n then
@@ -89,7 +104,7 @@ function U.legend(parent,count,embedded)
                 local slot=i-1-(second and split or 0)
                 local row,col=math.floor(slot/cols)+(second and first or 0),slot%cols
                 local x=((self.attached or embedded) and 0 or 7)+col*(cw+gap)
-                at(c,"TOPLEFT",self,"TOPLEFT",x,-6-row*(ch+gap)-(second and 16 or 0))
+                at(c,"TOPLEFT",self,"TOPLEFT",x,-pad-row*(ch+gap)-(second and 16 or 0))
                 c:SetSize(cw,ch)
                 local left=((self.attached or embedded) and label==1) and 0 or math.floor((cw-size-pair)/2)
                 c.mouse:SetSize(mouse,mouse)
@@ -142,6 +157,24 @@ function U.legend(parent,count,embedded)
     end
     return f
 end
+-- The tooltip editor uses the same dimensions, labels and button art.
+-- Give the sample a private layout so edits cannot alter live bindings.
+function U.sampleHints(parent,d,glyph)
+    local f=U.legend(parent,3,true)
+    f.attached=true
+    local friendly,hostile={135907,135966,136052},{135812,136048,135846}
+    for i,c in ipairs(f.cells) do
+        c.index=i;c.reason="";c.mouse:SetTexture(glyph(i))
+    end
+    function f.render(portrait,opt,width)
+        for i,c in ipairs(f.cells) do c.spell:SetTexture((portrait and friendly or hostile)[i]) end
+        local size=tonumber(opt and opt.size) or 0
+        local columns=tonumber(opt and opt.columns) or 0
+        f:layout({size=size>0 and math.max(12,math.min(40,size)) or d.size,columns=columns>0 and columns or d.columns,
+            label=d.label,gap=d.gap},3,"",width,width+14)
+    end
+    return f
+end
 function U.legendMenu(page,db,glyph,openPortrait)
     local d=U.hintSettings(db)
     local refresh={}
@@ -177,7 +210,7 @@ function U.legendMenu(page,db,glyph,openPortrait)
         until n==0
     end
     for i,field in ipairs({
-        {"size",L("Symbolgröße","Icon size"),16,40,2},
+        {"size",L("Symbolgröße","Icon size"),12,40,2},
         {"columns",L("Pro Zeile","Icons per row"),1,7,1},
         {"gap",L("Abstand","Spacing"),0,12,1}
     }) do

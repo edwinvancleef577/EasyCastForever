@@ -1,4 +1,4 @@
-# EasyCast v1.2 for OctoWoW Forever
+# EasyCast v1.6 for OctoWoW Forever
 
 Heal a party member without losing your enemy target. Assign a heal and an attack to the same button. EasyCast uses the friendly or hostile spell when you click a unit in the world or on its frame.
 
@@ -31,6 +31,8 @@ Hold **Ctrl** and left-click a friendly player to select them. Keep Ctrl down an
 To cast with Ctrl+click, open `/ec options` outside combat and set **Override key** to **Shift**, **Alt** or **Off**. Then choose **Ctrl** under **Bindings**. Left and right clicks that include the override key appear dimmed and stay saved. The override also takes priority over self-casting. Middle click, side buttons, the wheel and keyboard shortcuts remain available.
 
 ## Spell hints
+
+Set icon size from 12 to 40 px in **/ec hints**. In EasyTooltip 1.8 or later, edit **EasyCast** in **/ett** to size the attached icons and choose icons per row. The slider starts at the smallest size. Click **EasyCast** beside it to follow your settings in **/ec hints** again. **X** removes this row. Restore it from the **Library**. A **Spacer** can be blank or a divider. If the grid is missing, click **Restore sections** if shown in the EasyTooltip header. Type **/ec hover** while pointing at a unit to see why hints are hidden.
 
 Holding the override key hides the spell grid. Loot, equipment comparisons, trade, merchant and spell tooltips take priority automatically, even with a separate grid. Return to a unit to see its spells again.
 
@@ -104,6 +106,8 @@ Drag a saved macro from the macro window, a pet action from your pet bar or a pe
 Drag the title bar to move a window. Use `/ec reset` to reset positions only. `/ec profile` lists profiles for this character. `/ec profile Tank` selects Tank, copying the current settings only if the name is new. Type `/reload` to apply. Use `/ec profile default` and reload to return to the original settings. The alternative command is `/ecf`.
 
 ## Deutsch
+
+Unter **/ec hints** die Symbolgröße von 12 bis 40 px einstellen. Ab EasyTooltip 1.8 unter **/ett** die Zeile **EasyCast** bearbeiten, um Symbolgröße und Anzahl pro Zeile einzustellen. Der Regler beginnt beim kleinsten Wert. Über **EasyCast** neben dem Regler wieder die Einstellung aus **/ec hints** übernehmen. **X** entfernt die Zeile. Über die **Bibliothek** wieder hinzufügen. **Abstand** kann Leerraum oder Trennlinie sein. Fehlen die Symbole, ggf. **Bereiche einblenden** in der Kopfzeile von EasyTooltip wählen und mit der Maus über einer Einheit **/ec hover** eingeben.
 
 **Strg** halten und einen freundlichen Spieler mit links auswählen. Mit gedrückter Strg-Taste rechts auf sein Porträt klicken und **Handel** wählen. Nach dem Loslassen gelten wieder die üblichen Belegungen. WoWs eigene Klickbelegungen behalten Vorrang.
 
