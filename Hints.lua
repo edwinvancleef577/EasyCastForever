@@ -124,6 +124,7 @@ function U.legend(parent,count,embedded)
                 c.badge:SetShown(c.reason~="")
                 for _,stroke in ipairs(c.wings) do stroke:SetShown(range) end
                 if range then
+                    c.rim:SetColorTexture(.02,.015,.006,1)
                     -- One slim double arrow, inside the corner of the spell.
                     local w,h=math.max(10,math.floor(size*.60)),math.max(6,math.floor(size*.36))
                     local thickness=math.max(1,math.floor(h*.19+.5))
@@ -141,15 +142,21 @@ function U.legend(parent,count,embedded)
                         at(stroke,"CENTER",c.rim,"CENTER",((j-1)%4<2 and -1 or 1)*(w/2-1-dot*.5-dy),(j%2==1 and 1 or -1)*dy)
                     end
                 elseif c.reason~="" then
-                    local icon=c.reason=="WoW" and "Interface\\Buttons\\LockButton-Locked-Up"
-                        or c.reason=="select" and "Interface\\Icons\\Ability_Hunter_SniperShot"
+                    local icon=c.totem and "Interface\\Icons\\Spell_Nature_StoneClawTotem"
+                        or (c.reason=="WoW" or c.reason==L("Rad ?","Wheel ?")) and "Interface\\Buttons\\LockButton-Locked-Up"
+                        or (c.reason=="select" or c.reason==L("Ziel ?","Target ?")) and "Interface\\Icons\\Ability_Hunter_SniperShot"
+                        or c.reason==L("Fehlt","Missing") and 134400
                         or c.reason=="Mana" and "Interface\\Icons\\INV_Drink_07"
                         or c.reason==L("Energie","Power") and "Interface\\Icons\\Spell_Nature_Lightning"
                         or "Interface\\Buttons\\UI-GroupLoot-Pass-Up"
                     c.badge:SetTexture(icon)
-                    local sz=math.max(9,math.floor(size*.42))
+                    local sz=math.max(9,math.floor(size*(c.totem and .56 or .42)))
                     c.badge:SetVertexColor(1,1,1);c.badge:SetSize(sz,sz)
                     at(c.badge,"BOTTOMRIGHT",c.spell,"BOTTOMRIGHT",1,-1)
+                    if c.totem then
+                        c.rim:SetSize(sz+2,sz+2);at(c.rim,"CENTER",c.badge,"CENTER",0,0)
+                        c.rim:SetColorTexture(1,.22,.07,1);c.rim:Show()
+                    end
                 end
             end
         end
@@ -166,19 +173,20 @@ function U.sampleHints(parent,d,glyph)
     for i,c in ipairs(f.cells) do
         c.index=i;c.reason="";c.mouse:SetTexture(glyph(i))
     end
-    function f.render(portrait,opt,width)
-        for i,c in ipairs(f.cells) do c.spell:SetTexture((portrait and friendly or hostile)[i]) end
+    function f.render(ally,opt,width,kind)
+        if kind and (d.separate or d[(kind=="portrait" and "frame" or "world")..(ally and "friendly" or "hostile")]) then return false end
+        for i,c in ipairs(f.cells) do c.spell:SetTexture((ally and friendly or hostile)[i]) end
         local size=tonumber(opt and opt.size) or 0
         local columns=tonumber(opt and opt.columns) or 0
         f:layout({size=size>0 and math.max(12,math.min(40,size)) or d.size,columns=columns>0 and columns or d.columns,
-            label=d.label,gap=d.gap},3,"",width,width+14)
+            label=d.label,gap=d.gap},3,"",width,kind and UIParent:GetWidth()-10 or width+14)
     end
     return f
 end
-function U.legendMenu(page,db,glyph,openPortrait)
+function U.legendMenu(page,db,glyph,openSettings)
     local d=U.hintSettings(db)
     local refresh={}
-    U.label(page,L("Vorschau","Preview"),17,52,244,U.gold)
+    U.label(page,L("Vorschau","Preview"),17,52,76,U.gold)
     local sample=U.inset(page,17,75,249,180)
     U.label(sample,L("Dünenpirscher","Dune Stalker"),12,11,220,U.red)
     U.small(sample,L("Stufe 14  ·  Wildtier","Level 14  ·  Beast"),12,30,220,U.ivory)
@@ -199,8 +207,55 @@ function U.legendMenu(page,db,glyph,openPortrait)
             c.spell:SetDesaturated(true);c.spell:SetVertexColor(.34,.34,.34)
         end
     end
-    local function paint()
-        for _,fn in ipairs(refresh) do fn() end
+    local kind="world"
+    local note=U.small(page,"",17,262,249,U.gold,"CENTER")
+    local settings=U.choice(page,"",17,406,249,27,function() openSettings(kind) end,134939)
+    local world,frames
+    local view=CreateFrame("ScrollFrame",nil,page)
+    view:SetPoint("TOPLEFT",17,-75);view:SetSize(249,180);view:Hide()
+    local child=CreateFrame("Frame",nil,view)
+    child:SetSize(249,180);view:SetScrollChild(child)
+    local host,x,y,maxX,maxY
+    local function scroll(dx,dy)
+        x=math.max(0,math.min(maxX,x+dx));y=math.max(0,math.min(maxY,y+dy))
+        view:SetHorizontalScroll(x);view:SetVerticalScroll(y)
+    end
+    view:EnableMouseWheel(true)
+    view:SetScript("OnMouseWheel",function(_,n)
+        if maxX>0 and (maxY==0 or IsShiftKeyDown()) then scroll(-24*n,0) else scroll(0,-24*n) end
+    end)
+    local function render(context)
+        if context=="world" or context=="portrait" then kind=context end
+        if not _G.EasyCastForeverUI or not page:IsVisible() then return end
+        local api=_G.EasyToolipAPI
+        local shared=not d.separate and api and api.version==1 and api.SampleUnit
+        world:SetShown(not not shared);frames:SetShown(not not shared)
+        U.active(world,kind=="world");U.active(frames,kind=="portrait")
+        settings.text:SetText(kind=="portrait" and L("Porträt-Tooltip öffnen","Portrait tooltip settings")
+            or L("Welt-Tooltip öffnen","World tooltip settings"))
+        settings:SetShown(api and api.version==1 and true or false)
+        if shared and not host then host=api.SampleUnit(child) end
+        local shown,top
+        if shared and host then shown,top=host.render(kind,"cast") end
+        view:SetShown(not not shown);sample:SetShown(not shown)
+        if shown then
+            local w,h=host:GetWidth(),host:GetHeight()
+            maxX=math.max(0,w+8-249);maxY=math.max(0,h+8-180)
+            child:SetSize(249+maxX,180+maxY)
+            host:ClearAllPoints()
+            host:SetPoint("TOPLEFT",child,"TOPLEFT",math.max(4,(249-w)/2),-math.max(4,(180-h)/2))
+            host:Show()
+            x,y=0,0;scroll(0,(top or 0)-40)
+            local size=api.SectionValue and api.SectionValue("cast","size",kind)
+            local columns=api.SectionValue and api.SectionValue("cast","columns",kind)
+            local status=size and columns and L("Größe und Spalten von EasyTooltip","EasyTooltip sets size and columns")
+                or size and L("Größe von EasyTooltip","EasyTooltip sets the icon size")
+                or columns and L("Spalten von EasyTooltip","EasyTooltip sets the columns")
+            note:SetText(status or L("Layout von EasyCast","EasyCast layout"))
+            return
+        end
+        note:SetText(shared and L("Nur Vorschau · Bereich inaktiv","Sample only · Section inactive")
+            or L("Pfeile · Außer Reichweite","Arrows · Out of range"))
         -- Bound only the sample, leaving the full live grid unchanged.
         local n=6
         repeat
@@ -208,6 +263,16 @@ function U.legendMenu(page,db,glyph,openPortrait)
             if h<=105 then break end
             n=n-1
         until n==0
+    end
+    world=U.choice(page,L("Welt","World unit"),95,45,79,26,function() render("world") end)
+    frames=U.choice(page,L("Porträt","Unit frame"),177,45,89,26,function() render("portrait") end)
+    page:HookScript("OnShow",render)
+    U.refreshHintPreview=render
+    local function paint()
+        for _,fn in ipairs(refresh) do fn() end
+        render()
+        local api=_G.EasyToolipAPI
+        if _G.EasyCastForeverUI and api and api.version==1 and api.RefreshPreview then api.RefreshPreview("cast") end
     end
     for i,field in ipairs({
         {"size",L("Symbolgröße","Icon size"),12,40,2},
@@ -231,9 +296,6 @@ function U.legendMenu(page,db,glyph,openPortrait)
     toggle("separate",L("Im Tooltip","Attach to tooltip"),295,264,true)
     toggle("activeOnly",L("Inaktive zeigen","Show inactive"),295,295,true)
     toggle("debug",L("Diagnosetext","Debug text"),295,326,false)
-    U.small(page,L("Pfeile · Außer Reichweite","Arrows · Out of range"),18,262,150,U.gold)
-    U.icon(page,"Interface\\Buttons\\LockButton-Locked-Up",181,257,20)
-    U.small(page,"WoW",205,262,60)
     U.label(page,L("Hinweise anzeigen","Show hints"),17,290,245,U.gold)
     U.small(page,L("Freundlich","Friendly"),106,314,79,U.green,"CENTER")
     U.small(page,L("Feindlich","Hostile"),187,314,79,U.red,"CENTER")
@@ -248,7 +310,6 @@ function U.legendMenu(page,db,glyph,openPortrait)
         end
     end
     U.line(page,17,396,527,1,U.brass)
-    U.choice(page,L("Porträt-Tooltip öffnen","Portrait tooltip settings"),17,406,249,27,openPortrait,134939)
     U.button(page,L("Layout zurücksetzen","Reset layout"),295,365,247,26,function()
         for k in pairs(d) do d[k]=nil end
         U.hintSettings(db);paint()
@@ -259,6 +320,6 @@ function U.legendMenu(page,db,glyph,openPortrait)
     U.tip(test,L("Kampf-Tipp prüfen","Record combat taps"),
         L("60 Sekunden mit echten Belegungen. Keine Änderungen. Mit /ec report beenden.",
           "Record live clicks and client events for 60 seconds. Bindings stay active. Finish with /ec report."))
-    U.small(page,L("Schloss = WoW · Fadenkreuz = Erst wählen · Pfeile = Distanz","Lock = WoW · Crosshair = select first · Arrows = range"),17,449,525)
+    U.small(page,L("Schloss = WoW · Ziel = wählen · Pfeile = Distanz · Totem = fehlt","Lock = WoW · Crosshair = select · Arrows = range · Totem = missing"),17,449,525)
     paint()
 end

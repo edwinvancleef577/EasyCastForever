@@ -30,64 +30,7 @@ local function usesSelection(kind)
     return (kind=="harm" and db.selectedEnemy and UnitExists("target")) or (kind=="help" and db.selectedFriendly)
 end
 local function key(i) return mods[mi]..buttons[i] end
--- Keep the dropped ID as the stable, language-independent choice. Never
--- guess a rank from the numeric ID or from a name-only spell lookup.
-local ranks,rankByID,upgrades={},{},{}
-local function rankNumber(text)
-    return type(text)=="string" and tonumber(text:match("%d+")) or nil
-end
-local function readBook()
-    local book=C_SpellBook
-    if not (book and book.GetNumSpellBookSkillLines and book.GetSpellBookSkillLineInfo
-        and book.GetSpellBookItemInfo and Enum and Enum.SpellBookSpellBank) then return end
-    local bank=Enum.SpellBookSpellBank.Player
-    local byName,byID,low,top={},{},{},{}
-    for t=1,book.GetNumSpellBookSkillLines() do
-        local tab=book.GetSpellBookSkillLineInfo(t)
-        if tab and (not tab.offSpecID or tab.offSpecID==0) then
-            for slot=tab.itemIndexOffset+1,tab.itemIndexOffset+tab.numSpellBookItems do
-                local info=book.GetSpellBookItemInfo(slot,bank)
-                if info and info.spellID and info.spellID>0 and not info.isPassive and not info.isOffSpec
-                    and info.name and info.name~="" and (not Enum.SpellBookItemType or info.itemType==Enum.SpellBookItemType.Spell)
-                    and (not book.IsSpellKnown or book.IsSpellKnown(info.spellID,bank)) then
-                    if book.IsSpellBookItemLowRank then
-                        if book.IsSpellBookItemLowRank(slot,bank) then
-                            low[info.spellID]=info.name
-                        elseif top[info.name]==nil then
-                            top[info.name]=info.spellID
-                        elseif top[info.name]~=info.spellID then
-                            top[info.name]=false
-                        end
-                    end
-                    local rank=rankNumber(info.subName)
-                    if rank then
-                        byID[info.spellID]=rank
-                        local old=byName[info.name]
-                        if not old or old.rank<rank then byName[info.name]={rank=rank,id=info.spellID} end
-                    end
-                end
-            end
-        end
-    end
-    local higher={}
-    for id,name in pairs(low) do higher[id]=top[name] or nil end
-    ranks,rankByID,upgrades=byName,byID,higher
-end
-local function resolved(v)
-    if not v or not v.spellID then return end
-    local id=v.spellID
-    if v.fixed or v.petSpell then return id end
-    if upgrades[id] then return upgrades[id] end
-    if not next(ranks) then return id end
-    local name=U.spell(id)
-    local best=ranks[name]
-    if best then
-        local rank=rankByID[id]
-        if not rank and C_Spell and C_Spell.GetSpellSubtext then rank=rankNumber(C_Spell.GetSpellSubtext(id)) end
-        if rank and best.rank>rank then return best.id end
-    end
-    return id
-end
+local resolved=U.book.resolve
 local function actionFor(v)
     if v then return U.extraAction(v) or resolved(v) end
 end
@@ -407,7 +350,7 @@ local function selfTrace()
     end
     return ""
 end
-local version="1.6"
+local version="1.8"
 local observer=CreateFrame("Frame")
 local observing,quiet=false,false
 local capture,reportFrame
@@ -2389,13 +2332,21 @@ local function paint()
             local extra=v and U.extraAction(v)
             if id then
                 n,tex=U.spell(id);count=count+1
-                if n and rankByID[id] then n=n.." ("..rankByID[id]..")" end
+                if not n and U.book.entry(id) then n=U.book.entry(id).name end
             elseif extra then
                 n,tex=extra.value or extra.name,extra.icon
                 count=count+1
             elseif v then
                 n=L("Fehlt · ","Missing · ")..(v.value or v.name or "?")
             end
+            local spell=id and not v.petSpell and U.book.entry(id)
+            local rank=spell and spell.rank
+            r.rank:SetShown(not not rank)
+            if rank then
+                r.rank.text:SetText("R"..rank)
+                U.active(r.rank,v.fixed)
+            end
+            r.nameText:SetWidth(rank and 97 or 141)
             r.remove:SetShown(v~=nil)
             r.lock:SetShown(v and v.fixed or false)
             r.icon:SetTexture(tex or (v and 134400))
@@ -2469,6 +2420,21 @@ local function edit(r,clear)
     GameTooltip:Hide()
     if change(r.group,mods[mi],r.index,v) and dropped then ClearCursor() end
 end
+local function typeSpell(r,ranks)
+    if U.lock() then return end
+    local mod,index,route=mods[mi],r.index,key(r.index)
+    if overrideClick(mod,index) or occupied[route] then
+        return U.say(L("Diese Belegung ist für WoW reserviert.","That binding is reserved for WoW."))
+    end
+    local v=db.bindings[r.group][route]
+    local id=v and not v.petSpell and resolved(v)
+    grid.reset()
+    grid.spellEditor=grid.spellEditor or U.spellEditor(bindingsPage,grid.note)
+    grid.spellEditor.open(r,id,v and v.fixed,ranks,function(value)
+        if bindingsPage:IsVisible() and mods[mi]==mod and r.index==index and key(index)==route
+            and db.bindings[r.group][route]==v then change(r.group,mod,index,value) end
+    end)
+end
 local function bindingCell(group,i,x,y)
     local r=CreateFrame("Button",nil,bindingsPage)
     r:SetPoint("TOPLEFT",x,-y);r:SetSize(213,37)
@@ -2479,6 +2445,14 @@ local function bindingCell(group,i,x,y)
     r.lock:SetDrawLayer("OVERLAY")
     r.plus=U.label(r,"+",6,11,30,U.gold,"GameFontNormalLarge","CENTER")
     r.nameText=U.label(r,"",42,13,141)
+    r.rank=U.choice(r,"",141,7,40,23,function(_,mouse)
+        if mouse=="RightButton" then edit(r,true)
+        elseif grid.pet or GetCursorInfo() then edit(r,false) else typeSpell(r,true) end
+    end)
+    r.rank:RegisterForClicks("LeftButtonUp","RightButtonUp")
+    r.rank:SetScript("OnReceiveDrag",function() edit(r,false) end)
+    U.tip(r.rank,L("Zauberrang","Spell rank"),L("Auto folgt dem höchsten Rang. Ein fester Rang bleibt beim Erlernen neuer Ränge erhalten.",
+        "Auto follows your highest learned rank. Choose a rank to keep it fixed."))
     r.remove=CreateFrame("Button",nil,r)
     r.remove:SetPoint("TOPLEFT",184,-7);r.remove:SetSize(24,24)
     U.label(r.remove,"×",0,3,24,U.quiet,"GameFontNormalLarge","CENTER")
@@ -2488,10 +2462,26 @@ local function bindingCell(group,i,x,y)
     r:RegisterForClicks("LeftButtonUp","RightButtonUp")
     r:SetScript("OnReceiveDrag",function() edit(r,false) end)
     r:SetScript("OnClick",function(_,mouse)
-        if mouse=="RightButton" then edit(r,true) elseif grid.pet or GetCursorInfo() then edit(r,false) end
+        if mouse=="RightButton" then edit(r,true)
+        elseif grid.pet or GetCursorInfo() then edit(r,false)
+        else typeSpell(r,false) end
     end)
-    r:SetScript("OnEnter",function(self) U.actionTip(self,self.entry) end)
-    r:SetScript("OnLeave",function() GameTooltip:Hide() end)
+    r:SetScript("OnEnter",function(self)
+        U.actionTip(self,self.entry)
+        if self.entry and self.index<=2 and mods[mi]=="" then
+            local advice=U.tapAdvice(db,self.index,self.group,false) or U.tapAdvice(db,self.index,self.group,true,true)
+            if advice then
+                self.previousNote=grid.note:GetText()
+                self.advice=L("Welt · Steuerung → ","World · Controls → ")..advice
+                grid.note:SetText(self.advice)
+            end
+        end
+    end)
+    r:SetScript("OnLeave",function(self)
+        if self.advice and grid.note:GetText()==self.advice then grid.note:SetText(self.previousNote) end
+        self.advice=nil
+        GameTooltip:Hide()
+    end)
     rows[#rows+1]=r
 end
 local function choose(k)
@@ -2516,14 +2506,14 @@ local function makeMenu()
     end
     bindingsPage,optionsPage=page(),page()
     local appearance=page()
-    U.legendMenu(appearance,db,glyph,function()
+    U.legendMenu(appearance,db,glyph,function(kind)
         local ext=toolip()
-        if ext then ext.Open("portrait")
+        if ext then ext.Open(kind,true)
         else U.say(L("EasyTooltip für getrennte Position und Zeiten aktivieren.","Enable EasyTooltip for separate placement and timing.")) end
     end)
     local tabs={}
     local illustrations={133739,glyph(1),134939}
-    for i,label in ipairs({L("Belegung","Bindings"),L("Steuerung","Controls"),L("Hinweise","Hints")}) do
+    for i,label in ipairs({L("Belegung","Bindings"),L("Steuerung","Controls"),L("Stil","Style")}) do
         tabs[i]=U.choice(menu,label,64+(i-1)*160,33,155,30,function() showTab(i);paint() end,illustrations[i])
     end
     U.line(menu,15,66,532,1,U.brass)
@@ -2649,7 +2639,7 @@ local function makeMenu()
     end,134269)
     U.tip(mode,L("Weltklicks","World clicks"),L("Hauptschalter: Mitte, 4/5 und optionale Eingaben. Belegte Kombinationen sind global reserviert. Freundlich: Gruppe und Begleiter.","Master switch: middle, 4/5 and optional inputs. Bound combinations are reserved globally. Friendly: group and pets."))
     U.tip(togglePortraits,L("Porträts","Portraits"),L("Zaubern auf den WoW-Porträts von Spieler, Ziel, Gruppe und Begleitern.","Cast on WoW's player, target, party and pet frames."))
-    U.tip(toggleTips,L("Zauberhinweise","Spell hints"),L("Anordnung und inaktive Belegungen unter Hinweise einstellen.","Customize the layout and inactive bindings on the Hints tab."))
+    U.tip(toggleTips,L("Zauberhinweise","Spell hints"),L("Anordnung und inaktive Belegungen unter Stil einstellen.","Customize the layout and inactive bindings on the Style tab."))
     local function flip(field)
         if U.lock() then return end
         db[field]=not db[field]
@@ -2687,6 +2677,11 @@ local function makeHints()
     hint=U.legend(UIParent,14);hints=hint.cells
     _G.EasyCastForeverUI={version=1,Refresh=U.refreshHints,Align=U.alignHints,OverrideActive=overrideHeld,HintsBlocked=hintsBlocked,
     HintDefaults=function() return db.legend.size,db.legend.columns end,
+    OpenHints=function(kind)
+        menu:Show();showTab(3);paint();U.refreshHintPreview(kind)
+        if menu.Raise then menu:Raise() end
+    end,
+    RefreshPreview=U.refreshHintPreview,
     SampleHints=function(parent) return U.sampleHints(parent,db.legend,glyph) end,Footprint=function(context)
         if hint.attached and hint:IsShown() and (not context or hint.context==context) then return hint.footprint end
     end}
@@ -2717,13 +2712,17 @@ local function showHint(c,i,id,u)
     local ranged=C_Spell and safeRead(C_Spell.IsSpellInRange,id,u)
     local ok,usable,power=pcall(C_Spell and C_Spell.IsSpellUsable,id)
     local oom=ok and not U.private(power) and power
-    local dim=left>0 or oom or ranged==false or (ok and not U.private(usable) and usable==false)
+    local unavailable=ok and not U.private(usable) and usable==false
+    local totem=U.missingTotem(id,unavailable)
+    local dim=left>0 or oom or ranged==false or unavailable or totem
     c.spell:SetDesaturated(not not dim)
     local a=dim and .34 or 1
     c.spell:SetVertexColor(a,a,a)
     c.timer:SetText(left>60 and math.ceil(left/60).."m" or left>0 and tostring(math.ceil(left)) or "")
     local status=ranged==false and L("Distanz","Range") or oom and (UnitPowerType and UnitPowerType("player")==0 and "Mana" or L("Energie","Power")) or ""
-    if status=="" and ok and not U.private(usable) and usable==false then status=L("Nicht nutzbar","Unusable") end
+    if totem then status=L("Totem fehlt","Missing totem").." · "..totem
+    elseif status=="" and unavailable and left<=0 then status=L("Nicht nutzbar","Unusable") end
+    c.totem=totem
     c.reason=status
     return status~=""
 end
@@ -2776,6 +2775,7 @@ local function hintsForUnit()
         n=n+1
         local c=hints[n] or hint:more()
         c.keyboard=i>7 and input[i] or nil
+        c.totem=nil;c.advice=nil
         c.index=i;c.binding=mod..buttons[i];c.recipient=target;c.inactive=reason
         c.mouse:SetTexture(glyph(i))
         if id then
@@ -2807,7 +2807,11 @@ local function hintsForUnit()
         end
         c.unassigned=not v
         if reason then
+            c.totem=nil
             c.reason=reason
+            if v and not hover and mod=="" and i<=2 and reason=="WoW" then
+                c.advice=U.tapAdvice(db,i,group,InCombatLockdown())
+            end
             c.spell:SetVertexColor(.32,.32,.32);c.spell:SetDesaturated(true)
         else active=active+1 end
     end
@@ -2853,8 +2857,6 @@ local function hintsForUnit()
                     -- Show the assignment but never claim that a wheel
                     -- event will reach a portrait without client mouseover.
                     add(i,v,u,L("Rad ?","Wheel ?"),mod)
-                elseif not v and hover and group=="friendly" and mod=="" and not extra then
-                    add(i,nil,u,L("Leer","Empty"),mod)
                 end
             end
         end
@@ -3033,7 +3035,7 @@ U.login(function()
     if not worldOK then db.world=false end
     local function refreshSpells()
         U.refreshActions(db)
-        pcall(readBook)
+        pcall(U.book.refresh)
         assignAll()
         if menu then paint() end
     end
@@ -3186,7 +3188,7 @@ U.login(function()
         elseif msg=="report" then stopDebug("report");showReport()
         elseif msg:match("^key ") then
             menu:Show();showTab(1);grid.add(msg:sub(5))
-        elseif msg=="hints" or msg=="tips" then menu:Show();showTab(3);paint()
+        elseif msg=="style" or msg=="hints" or msg=="tips" then menu:Show();showTab(3);paint()
         elseif msg=="hover" then
             if hint.hiddenReason then U.say(L("Ausgeblendet · ","Hidden · ")..hint.hiddenReason) end
             U.say(hint.failure or hint.last or L("Noch kein Hinweis","No hint recorded yet"))
@@ -3195,6 +3197,7 @@ U.login(function()
                 for i=1,hint.count do
                     local c=hints[i]
                     inputs[i]=c.binding.."="..(c.inactive or c.reason~="" and c.reason or c.recipient)
+                        ..(c.advice and " ("..c.advice..")" or "")
                 end
                 U.say(table.concat(inputs,"  "))
             end

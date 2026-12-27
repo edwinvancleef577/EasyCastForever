@@ -62,8 +62,8 @@ function U.keyRows(db,buttons,input,labels,mods)
         elseif not db.world then
             grid.note:SetText(full..L(" · Unter Steuerung die Welt aktivieren."," · Enable World under Controls to use keys."))
         else
-            grid.note:SetText(full..L(" · Zauber, Makro oder Pet-Aktion in die Zeile ziehen.",
-                " · Drop a spell, macro or pet action into this row."))
+            grid.note:SetText(full..L(" · Feld anklicken und Zauber tippen oder eine Aktion ablegen.",
+                " · Click a slot to type a spell or drop an action here."))
         end
     end
     function grid.remove(i)
@@ -142,13 +142,16 @@ function U.keyRows(db,buttons,input,labels,mods)
         grid.next=U.button(page,">",512,424,33,26,function()
             if grid.offset+pageSize<#buttons then grid.offset=grid.offset+pageSize;paint() end
         end)
-        local hint=L("Zauber, Makro oder Pet-Aktion ablegen.   × leert das Feld.   – entfernt die Taste.",
-            "Drop a spell, macro or pet action.   × clears a slot.   – removes the key.")
+        local hint=L("Feld anklicken und Zauber tippen oder Zauber, Makro oder Pet-Aktion ablegen.",
+            "Click a slot to type a spell, or drop a spell, macro or pet action.")
         grid.note=U.small(page,hint,17,460,526)
         reset=function()
+            if grid.spellEditor then grid.spellEditor.close() end
             capture:Hide();grid.pet=nil;U.active(pet,false)
             confirm=nil;grid.note:SetText(hint)
         end
+        grid.reset=reset
+        box:HookScript("OnEditFocusGained",reset)
         page:HookScript("OnHide",function() reset();box:ClearFocus() end)
         page:HookScript("OnUpdate",function()
             if (confirm and GetTime()>expires) or (capture:IsShown() and (GetTime()>deadline or InCombatLockdown()))

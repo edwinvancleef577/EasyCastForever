@@ -269,6 +269,24 @@ local combatLabels={L("Aus","Off"),L("Links","Left"),L("Rechts","Right"),L("Beid
 local combatButtons,preflight,allySetup={},{},{}
 local fightCondition="[@mouseover,combat,harm,nodead,nomod] enemy; [@mouseover,combat,help,nodead,nomod,party][@mouseover,combat,help,nodead,nomod,raid] ally; idle"
 local function checked(mode,i) return mode==4 or mode==i+1 end
+-- Keep explicit WoW choices intact. Explain inactive assignments using
+-- the same two independent controls that govern the real click.
+function U.tapAdvice(db,i,group,combat,settings)
+    if not db.world then return L("Steuerung → Welt einschalten","Controls → Enable World") end
+    local ally=group=="friendly"
+    local path=(ally and L("Freundlich","Friendly") or L("Feindlich","Hostile")).." · "..combatLabels[i+1]
+    if combat then
+        if not checked(ally and db.combatFriendly or db.combatTaps,i) then
+            return path..L(" → Im Kampf einschalten"," → Enable In combat")
+        end
+        local setup=(ally and allySetup or preflight)[i]
+        if settings and setup=="ready" then return end
+        if setup=="reserved" then return path..L(" · Taste anderweitig belegt"," · Button reserved") end
+        return path.." · "..(setup or "?")..L(" · Kampfklick inaktiv"," · Combat click inactive")
+    elseif tapMode(db,i==1,ally)==0 then
+        return path..L(" → Außer Kampf · Direkt zaubern"," → Outside combat · Quick cast")
+    end
+end
 local trace
 local function traceEdge(i,result,why)
     if not trace then return end
@@ -420,7 +438,7 @@ end
 function U.combatMenu(page,db,sync,paint,glyph)
     local checks={}
     U.label(page,L("Einfache Weltklicks","Plain world clicks"),248,48,295,U.gold)
-    local modes={L("WoW","WoW"),L("Erst wählen","Select first"),L("Direkt zaubern","Quick cast")}
+    local modes={L("WoW · Kein Zauber","WoW · No cast"),L("Erst wählen","Select first"),L("Direkt zaubern","Quick cast")}
     local oldRight={unpack(modes)}
     oldRight[4]=L("Ziel bevorzugen","Prefer target")
     local help=L("WoW behält die normale Funktion. Direkt zaubert auf das Mausziel. Erst wählen wählt beim ersten Tipp und zaubert beim zweiten auf dieselbe Figur. Rechts wählt ohne Angriff. Kamera über freiem Boden starten.",
@@ -483,7 +501,7 @@ function U.combatMenu(page,db,sync,paint,glyph)
             end
         end
     end
-    U.small(page,L("Erst wählen braucht zwei Klicks.","Select first requires a second tap."),246,256,303)
+    U.small(page,L("Direkt zaubern nutzt das Mausziel.","Quick cast uses the hovered unit."),246,256,303)
     U.small(page,L("Im Kampf zählt immer das Mausziel.","Combat taps always use mouseover."),246,273,303)
     local preset=U.button(page,L("Freunde direkt · Gegner erst wählen","Quick allies · Select enemies"),246,286,299,26,function()
         if U.lock() then return end
@@ -506,7 +524,9 @@ function U.reportCombat(db)
     for i=1,2 do
         local b=combatButtons[i]
         if b and (b:GetAttribute("*type-strike") or b:GetAttribute("*type-aid")) then
-            results[#results+1]="BUTTON"..i.." "..tostring(b:GetAttribute("state-ecfight")).." · "..(b.last or "–")..(b.last=="cancel" and " ("..b.reason..")" or "")
+            results[#results+1]="BUTTON"..i.." "..tostring(b:GetAttribute("state-ecfight"))
+                .." · "..(preflight[i] or "?").." / "..(allySetup[i] or "?")
+                .." · "..(b.last or "–")..(b.last=="cancel" and " ("..b.reason..")" or "")
         else results[#results+1]="BUTTON"..i.." "..(preflight[i] or "?").."/"..(allySetup[i] or "?") end
     end
     U.say(L("Kampf-Tipp · Gegner ","Combat taps · Hostile ")..combatLabels[db.combatTaps]..L(" · Freunde "," · Friendly ")..combatLabels[db.combatFriendly].." · "..table.concat(results," / "))
